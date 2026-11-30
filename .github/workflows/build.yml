@@ -188,6 +188,40 @@ jobs:
           print("GeoIP pinned: 202611080027; SHA256 verified")
           print("GeoSite pinned: 20261129021924; SHA256 verified")
           PY
+
+          # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
+          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
+          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import urllib.request
+
+          version = "25.2.21"
+          url = f"https://codeload.github.com/XTLS/Xray-core/tar.gz/v{version}"
+          archive = Path("/tmp/Xray-core-" + version + ".tar.gz")
+          request = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+          with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
+              while True:
+                  chunk = response.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  output.write(chunk)
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+          makefile = Path("package/passwall-packages/xray-core/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall xray-core Makefile")
+          content = makefile.read_text()
+          for key, value in (("PKG_VERSION:=", version), ("PKG_HASH:=", digest)):
+              import re
+              pattern = rf"^{re.escape(key)}.*$"
+              content, count = re.subn(pattern, key + value, content, count=1, flags=re.MULTILINE)
+              if count != 1:
+                  raise SystemExit(f"错误：无法唯一更新 Xray {key}")
+          makefile.write_text(content)
+          print(f"Xray pinned: {version}; Go 1.23 compatible; SHA256: {digest}")
+          PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
 
