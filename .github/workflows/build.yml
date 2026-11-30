@@ -114,6 +114,8 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
+          # 中文语言包是单独的 LuCI 翻译包；显式安装，不能只在 seed.config 中写入名称。
+          ./scripts/feeds install -p luci luci-i18n-base-zh-cn luci-i18n-argon-config-zh-cn luci-i18n-firewall-zh-cn luci-i18n-opkg-zh-cn luci-i18n-passwall-zh-cn luci-i18n-adguardhome-zh-cn luci-i18n-lucky-zh-cn luci-i18n-quickfile-zh-cn luci-i18n-watchcat-zh-cn luci-i18n-mosdns-zh-cn luci-i18n-serverchan-zh-cn
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
