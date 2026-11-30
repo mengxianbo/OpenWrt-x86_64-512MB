@@ -41,7 +41,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建，首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung IPK 由单独的 **编译 OpenRung 插件 IPK** 工作流构建并发布。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建（源码固定到提交 `e59718d92e6fddd81d397ae05c9d067738ad1a5a`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung IPK 由单独的 **编译 OpenRung 插件 IPK** 工作流构建并发布。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
 
