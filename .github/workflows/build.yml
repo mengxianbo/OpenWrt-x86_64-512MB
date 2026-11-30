@@ -87,6 +87,27 @@ jobs:
 
           ./scripts/feeds update -a
 
+          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
+          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
+          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+          if [ -f "$RUST_MAKEFILE" ]; then
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
+            if grep -q -- '--set=llvm\.download-ci-llvm=true' "$RUST_MAKEFILE"; then
+              echo "::error::Rust CI LLVM 参数修复未生效"
+              exit 1
+            fi
+            grep -n 'llvm\.download-ci-llvm' "$RUST_MAKEFILE" || true
+          else
+            echo "::error::未找到 Rust feed Makefile"
+            exit 1
+          fi
+
+          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
+          # 固定版本，避免上游 master 更新造成不可复现构建。
+          git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          test -f package/luci-theme-argon/Makefile
+
           # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
           for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
             rm -rf "feeds/packages/net/$pkg"
@@ -251,6 +272,18 @@ jobs:
           set -euxo pipefail
           cd openwrt
           cp ../config/seed.config .config
+
+          # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.lang='zh_cn'
+          uci -q set luci.main.mediaurlbase='/luci-static/argon'
+          uci -q commit luci
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme
+
           cat >> .config <<EOF
           CONFIG_TARGET_x86=y
           CONFIG_TARGET_x86_64=y
