@@ -11,7 +11,7 @@
 - 自动构建：GitHub Actions
 - 自动发布：GitHub Releases
 
-## 内置插件
+## 界面主题与语言\n\n- 默认使用 Argon 主题（固定上游 v3.1.0，适配 OpenWrt 24.10.3），采用接近 iStoreOS 的卡片式管理界面。\n- 首次启动自动设置 LuCI 语言为简体中文（`zh_cn`），并默认启用 Argon；内置 LuCI 基础中文包及可用插件中文包。\n\n## 内置插件
 
 | 插件 | 说明 |
 |---|---|
