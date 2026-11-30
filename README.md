@@ -18,15 +18,21 @@
 | Passwall | 固定使用上游版本 `25.4.1`，LuCI 与核心依赖均锁定到对应历史提交 |
 | AdGuardHome | DNS 广告与跟踪器过滤 |
 | OpenRung | 使用本账号维护的 OpenRung OpenWrt 打包项目 |
-| DDNS-GO | 动态域名解析 |
+| Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
+| QuickFile | Web 文件管理器 |
+| Watchcat | 网络连通性监测与自动恢复 |
+| AirPlay2 | AirPlay 2 音频接收 |
+| WARP-MASQUE | Cloudflare WARP MASQUE 本机 SOCKS5 / HTTP 代理（默认 127.0.0.1:32500 / 32511，不创建 TUN、不接管默认路由） |
 | MosDNS | DNS 分流与解析 |
 | WeChatPush | 微信推送 |
 
 另外保留系统基础 LuCI、防火墙、网络管理和常用诊断工具。微信推送包在 feed 中的实际包名为 `luci-app-serverchan`，界面功能为微信/Server酱推送。
 
-### 明确排除
+### 移除与暂不集成
 
-- Lucky / luci-app-lucky
+- 已移除 DDNS-GO，改用 Lucky 的动态域名功能，避免重复提供 DDNS 服务。
+- Open-Box：上游声明自有程序为专有闭源软件，并对再分发设有限制；本仓库不会未经授权把其程序或安装包打进公开固件。可按上游官方安装说明单独安装。
+- Xunyou：目前找到的第三方打包仓库包含预编译二进制及 `server.key` 私钥文件，尚未完成来源、密钥与架构安全审计，因此不把该包直接塞进公开固件。
 - WebRTC 相关软件包
 
 ## 编译方式
@@ -35,7 +41,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。OpenRung IPK 由单独的 **编译 OpenRung 插件 IPK** 工作流构建并发布。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建，首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung IPK 由单独的 **编译 OpenRung 插件 IPK** 工作流构建并发布。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
 
