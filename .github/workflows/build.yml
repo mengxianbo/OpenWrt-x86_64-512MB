@@ -326,7 +326,13 @@ jobs:
           make defconfig
 
           # 必须将 OpenRung 客户端和中文 LuCI 管理页都打入固件。
-          grep -q '^CONFIG_PACKAGE_openrung-client=y
+          grep -q "^CONFIG_PACKAGE_openrung-client=y$" .config || { echo "::error::OpenRung client not selected"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-openrung=y$" .config || { echo "::error::OpenRung LuCI app not selected"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+          echo "OpenRung client + LuCI app selected for firmware"
+
+          # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
+          sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
           sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
           echo '# CONFIG_PACKAGE_dnsmasq is not set' >> .config
           echo 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
