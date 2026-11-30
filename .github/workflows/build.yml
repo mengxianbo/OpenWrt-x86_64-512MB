@@ -299,7 +299,7 @@ jobs:
           find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
             \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
             -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
-            -o -name '*.manifest' -o -name 'sha256sums' \) \
+            -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
             \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
