@@ -83,7 +83,6 @@ jobs:
           cat >> feeds.conf.default <<'EOF'
           src-git kenzo https://github.com/kenzok8/openwrt-packages.git
           src-git small https://github.com/kenzok8/small.git
-          src-git linkease https://github.com/linkease/istore-packages.git
           EOF
 
           ./scripts/feeds update -a
@@ -96,7 +95,6 @@ jobs:
           ./scripts/feeds install -a
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
-          ./scripts/feeds install -p linkease luci-app-airplay2
 
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
@@ -222,6 +220,11 @@ jobs:
           mkdir -p package/openwrt-openrung
           cp -a /tmp/openwrt-openrung/package/. package/openwrt-openrung/
           echo "OPENRUNG_COMMIT=$(git -C /tmp/openwrt-openrung rev-parse HEAD)" >> "$GITHUB_ENV"
+
+          # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
+          git clone --depth 1 https://github.com/linkease/istore-packages.git /tmp/istore-packages
+          mkdir -p package/luci-app-airplay2
+          cp -a /tmp/istore-packages/luci-app-airplay2/. package/luci-app-airplay2/
 
           # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
           WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
