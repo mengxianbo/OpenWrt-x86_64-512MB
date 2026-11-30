@@ -253,10 +253,22 @@ jobs:
           # 固件只保留 full 变体，避免 dnsmasq 与 dnsmasq-full 双重安装。
           sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
           sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
-          printf '%s\\n' '# CONFIG_PACKAGE_dnsmasq is not set' 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
+          cat >> .config <<'DNSMASQ_CONFIG'
+          # CONFIG_PACKAGE_dnsmasq is not set
+          CONFIG_PACKAGE_dnsmasq-full=y
+          DNSMASQ_CONFIG
           make defconfig
 
-          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || {
+            echo "::error::dnsmasq-full 未被选入配置，Passwall 依赖不满足。"
+            exit 1
+          }
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then
+            echo "::error::dnsmasq 与 dnsmasq-full 不能同时安装。"
+            exit 1
+          fi
+          echo "DNS package selection verified: dnsmasq-full only"
+
           cp .config ../config/build.config
 
       - name: 核验 Passwall 版本与源码提交
