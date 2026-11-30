@@ -56,6 +56,12 @@ jobs:
             ecj fastjar java-propose-classpath
           sudo timedatectl set-timezone UTC
 
+      - name: 安装 Go 构建环境
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+
       - name: 检出 OpenWrt 官方源码
         run: |
           set -euxo pipefail
@@ -77,6 +83,7 @@ jobs:
           cat >> feeds.conf.default <<'EOF'
           src-git kenzo https://github.com/kenzok8/openwrt-packages.git
           src-git small https://github.com/kenzok8/small.git
+          src-git linkease https://github.com/linkease/istore-packages.git
           EOF
 
           ./scripts/feeds update -a
@@ -87,6 +94,9 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
+          ./scripts/feeds install -p luci luci-app-watchcat
+          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
+          ./scripts/feeds install -p linkease luci-app-airplay2
 
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 DDNS-GO / MosDNS 版本，
           # 同时只跳过已确认与 MosDNS 5.3.3 源码不兼容的上游补丁。
@@ -234,6 +244,26 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/. package/openwrt-openrung/
           echo "OPENRUNG_COMMIT=$(git -C /tmp/openwrt-openrung rev-parse HEAD)" >> "$GITHUB_ENV"
 
+          # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
+          WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
+          git clone https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
+          git -C /tmp/WARP-MASQUE checkout "$WARP_MASQUE_COMMIT"
+          git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
+          (cd /tmp/usque && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
+          mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
+          mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
+          mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
+          install -m 0755 /tmp/usque-bin package/warp-masque/files/usr/bin/usque
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
+          install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
+          install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
+          echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
+
       - name: 生成 x86_64 配置
         run: |
           set -euxo pipefail
@@ -303,21 +333,26 @@ jobs:
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
             \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
-            -o -name '*ddns-go*.ipk' -o -name '*mosdns*.ipk' \
-            -o -name '*serverchan*.ipk' -o -name '*wechatpush*.ipk' \) \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
+            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
           OpenWrt commit: $OPENWRT_COMMIT
           OpenRung packaging commit: $OPENRUNG_COMMIT
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
-          Included plugins: Passwall, AdGuardHome, OpenRung, DDNS-GO, MosDNS, WeChatPush
-          Excluded: Lucky, WebRTC
+          Included plugins: Passwall, AdGuardHome, OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
           (cd release && sha256sum * > SHA256SUMS)
           ls -lah release
@@ -342,9 +377,11 @@ jobs:
             - OpenWrt：${{ env.OPENWRT_VERSION }}
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall、AdGuardHome、OpenRung、DDNS-GO、MosDNS、WeChatPush
-            - 排除：Lucky、WebRTC
+            - 插件：Passwall、AdGuardHome、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
             请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
           files: release/*
