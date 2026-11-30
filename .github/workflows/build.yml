@@ -325,11 +325,18 @@ jobs:
           EOF
           make defconfig
 
-          # 必须将 OpenRung 客户端和中文 LuCI 管理页都打入固件。
-          grep -q "^CONFIG_PACKAGE_openrung-client=y$" .config || { echo "::error::OpenRung client not selected"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-openrung=y$" .config || { echo "::error::OpenRung LuCI app not selected"; exit 1; }
+          # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
+          # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon luci-i18n-base-zh-cn"
+          for pkg in $REQUIRED_PACKAGES; do
+            if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::固件缺少预装软件包：${pkg}"
+              exit 1
+            fi
+            echo "预装配置确认：${pkg}"
+          done
           test -s package/openrung-client/files/openrung-client.bin
-          echo "OpenRung client + LuCI app selected for firmware"
+          echo "全部核心插件已通过 .config 选择检查"
 
           # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
           sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
@@ -340,6 +347,10 @@ jobs:
           grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || { echo "::error::dnsmasq-full missing"; exit 1; }
           if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then echo "::error::dnsmasq conflict"; exit 1; fi
           echo "DNS package selection verified: dnsmasq-full only"
+          # 再次 make defconfig 后复核，防止依赖解析时丢失预装选择。
+          for pkg in $REQUIRED_PACKAGES; do
+            grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::defconfig 丢弃了软件包：${pkg}"; exit 1; }
+          done
 
           cp .config ../config/build.config
 
@@ -393,6 +404,18 @@ jobs:
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+
+          # 核验最终镜像的软件包清单，而不是只检查配置文件。
+          MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon luci-i18n-base-zh-cn; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终固件镜像未包含软件包：$pkg"
+              exit 1
+            fi
+            echo "最终固件已包含：$pkg"
+          done
+          cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
           OpenWrt commit: $OPENWRT_COMMIT
@@ -441,3 +464,4 @@ jobs:
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+
