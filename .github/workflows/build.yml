@@ -237,10 +237,42 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
+          # OpenRung：构建真实 x86_64 客户端，并将 LuCI + client 两个包放入可扫描目录。
           git clone --depth 1 https://github.com/mengxianbo/openwrt-openrung.git /tmp/openwrt-openrung
-          mkdir -p package/openwrt-openrung
-          cp -a /tmp/openwrt-openrung/package/. package/openwrt-openrung/
-          echo "OPENRUNG_COMMIT=$(git -C /tmp/openwrt-openrung rev-parse HEAD)" >> "$GITHUB_ENV"
+          OPENRUNG_COMMIT="$(git -C /tmp/openwrt-openrung rev-parse HEAD)"
+          echo "OPENRUNG_COMMIT=$OPENRUNG_COMMIT" >> "$GITHUB_ENV"
+
+          git init /tmp/openrung-upstream
+          git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
+          git -C /tmp/openrung-upstream fetch --depth 1 origin main
+          git -C /tmp/openrung-upstream checkout --detach FETCH_HEAD
+          OPENRUNG_UPSTREAM_COMMIT="$(git -C /tmp/openrung-upstream rev-parse HEAD)"
+          echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          (
+            cd /tmp/openrung-upstream
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+              -trimpath -tags 'with_utls,with_external_windivert' \
+              -ldflags='-s -w' -o /tmp/openrung-client.bin ./cmd/client
+          )
+          test -s /tmp/openrung-client.bin
+          file /tmp/openrung-client.bin
+
+          # Makefile 使用 files/ 目录，CI 中补齐实际客户端、配置和许可证文件。
+          mkdir -p package/openrung-client/files
+          install -m 0755 /tmp/openrung-client.bin package/openrung-client/files/openrung-client.bin
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-client-wrapper package/openrung-client/files/openrung-client-wrapper
+          install -m 0644 /tmp/openwrt-openrung/package/openrung-client/openrung.config package/openrung-client/files/openrung.config
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung.init package/openrung-client/files/openrung.init
+          install -m 0644 /tmp/openrung-upstream/LICENSE package/openrung-client/files/LICENSE
+          install -m 0644 /tmp/openrung-upstream/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
+          install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
+
+          mkdir -p package/luci-app-openrung
+          cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
+          test -f package/openrung-client/Makefile
+          test -f package/luci-app-openrung/Makefile
+          test -s package/openrung-client/files/openrung-client.bin
 
           # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
           git clone --depth 1 https://github.com/linkease/istore-packages.git /tmp/istore-packages
@@ -292,6 +324,231 @@ jobs:
           CONFIG_TARGET_KERNEL_PARTSIZE=32
           EOF
           make defconfig
+
+          # 必须将 OpenRung 客户端和中文 LuCI 管理页都打入固件。
+          grep -q '^CONFIG_PACKAGE_openrung-client=y
+          sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
+          sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
+          echo '# CONFIG_PACKAGE_dnsmasq is not set' >> .config
+          echo 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
+          make defconfig
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || { echo "::error::dnsmasq-full missing"; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then echo "::error::dnsmasq conflict"; exit 1; fi
+          echo "DNS package selection verified: dnsmasq-full only"
+
+          cp .config ../config/build.config
+
+      - name: 核验 Passwall 版本与源码提交
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
+          test -f "$MAKEFILE"
+          grep -q '^PKG_VERSION:=25.4.1$' "$MAKEFILE" || {
+            echo "::error::Passwall 版本不是 25.4.1，停止编译。"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          echo "Passwall LuCI version: 25.4.1"
+          echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
+          echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
+
+      - name: 下载源码包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          make download -j8
+
+      - name: 编译固件和软件包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            make clean
+          fi
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 整理固件与校验文件
+        run: |
+          set -euxo pipefail
+          mkdir -p release
+          find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
+            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
+            -o -name '*.manifest' \) \
+            -exec cp -v {} release/ \;
+          find openwrt/bin/packages -type f \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
+            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
+            -exec cp -v {} release/ \; || true
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          cat > release/BUILD-INFO.txt <<EOF
+          OpenWrt version: $OPENWRT_VERSION
+          OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung packaging commit: $OPENRUNG_COMMIT
+OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Target: x86_64 / generic
+          Root filesystem partition target: 512 MB
+          Passwall version: 25.4.1
+          Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
+          Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
+          Included plugins: Passwall, AdGuardHome, OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
+          EOF
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -lah release
+
+      - name: 上传 Actions 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：${{ env.OPENWRT_VERSION }}
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Passwall、AdGuardHome、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+ .config || { echo "::error::OpenRung client not selected"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-openrung=y
+          sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
+          sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
+          echo '# CONFIG_PACKAGE_dnsmasq is not set' >> .config
+          echo 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
+          make defconfig
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || { echo "::error::dnsmasq-full missing"; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then echo "::error::dnsmasq conflict"; exit 1; fi
+          echo "DNS package selection verified: dnsmasq-full only"
+
+          cp .config ../config/build.config
+
+      - name: 核验 Passwall 版本与源码提交
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
+          test -f "$MAKEFILE"
+          grep -q '^PKG_VERSION:=25.4.1$' "$MAKEFILE" || {
+            echo "::error::Passwall 版本不是 25.4.1，停止编译。"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          echo "Passwall LuCI version: 25.4.1"
+          echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
+          echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
+
+      - name: 下载源码包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          make download -j8
+
+      - name: 编译固件和软件包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            make clean
+          fi
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 整理固件与校验文件
+        run: |
+          set -euxo pipefail
+          mkdir -p release
+          find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
+            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
+            -o -name '*.manifest' \) \
+            -exec cp -v {} release/ \;
+          find openwrt/bin/packages -type f \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
+            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
+            -exec cp -v {} release/ \; || true
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          cat > release/BUILD-INFO.txt <<EOF
+          OpenWrt version: $OPENWRT_VERSION
+          OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung packaging commit: $OPENRUNG_COMMIT
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Target: x86_64 / generic
+          Root filesystem partition target: 512 MB
+          Passwall version: 25.4.1
+          Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
+          Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
+          Included plugins: Passwall, AdGuardHome, OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
+          EOF
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -lah release
+
+      - name: 上传 Actions 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：${{ env.OPENWRT_VERSION }}
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Passwall、AdGuardHome、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+ .config || { echo "::error::OpenRung LuCI app not selected"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+          echo "OpenRung client + LuCI app selected for firmware"
 
           # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
           sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
