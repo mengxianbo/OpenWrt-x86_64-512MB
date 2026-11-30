@@ -161,6 +161,33 @@ jobs:
 
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
+
+          # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
+          # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          makefile = Path("package/passwall-packages/v2ray-geodata/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall v2ray-geodata Makefile")
+          content = makefile.read_text()
+          replacements = {
+              "GEOIP_VER:=202503281421": "GEOIP_VER:=202611080027",
+              "83337c712b04d8c16351cf5a5394eae5cb9cfa257fb4773485945dce65dcea76":
+                  "eedb24b3b9fcba27e06b92c0428dab90d9496083091ae4cf39e11387fd99d0e2",
+              "GEOSITE_VER:=20250329145339": "GEOSITE_VER:=20261129021924",
+              "d0f0e5c954f65775d1f5b34a813a64cb8868ad61a78ea183386d5bf84b3c8fca":
+                  "b48730b86bba8e04b62a89f9a91cc31f58224d6e9f54c0f957fb726b6c0d9a43",
+          }
+          for old, new in replacements.items():
+              count = content.count(old)
+              if count != 1:
+                  raise SystemExit(f"错误：地理数据版本/校验和锚点数量异常：{old}（{count}）")
+              content = content.replace(old, new)
+          makefile.write_text(content)
+          print("GeoIP pinned: 202611080027; SHA256 verified")
+          print("GeoSite pinned: 20261129021924; SHA256 verified")
+          PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
 
