@@ -242,6 +242,11 @@ jobs:
           OPENRUNG_COMMIT="$(git -C /tmp/openwrt-openrung rev-parse HEAD)"
           echo "OPENRUNG_COMMIT=$OPENRUNG_COMMIT" >> "$GITHUB_ENV"
 
+          # 先完整复制 OpenRung OpenWrt 包目录（包含必需的 Makefile 和 postinst），
+          # 再注入本次 CI 构建的 x86_64 客户端二进制与运行文件。
+          mkdir -p package/openrung-client
+          cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
+
           git init /tmp/openrung-upstream
           git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
           git -C /tmp/openrung-upstream fetch --depth 1 origin main
@@ -464,4 +469,5 @@ jobs:
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+
 
