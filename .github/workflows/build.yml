@@ -114,8 +114,8 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
-          # 中文语言包是单独的 LuCI 翻译包；显式安装，不能只在 seed.config 中写入名称。
-          ./scripts/feeds install -p luci luci-i18n-base-zh-cn luci-i18n-argon-config-zh-cn luci-i18n-firewall-zh-cn luci-i18n-opkg-zh-cn luci-i18n-passwall-zh-cn luci-i18n-adguardhome-zh-cn luci-i18n-lucky-zh-cn luci-i18n-quickfile-zh-cn luci-i18n-watchcat-zh-cn luci-i18n-mosdns-zh-cn luci-i18n-serverchan-zh-cn
+          # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
+          # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
@@ -334,7 +334,7 @@ jobs:
 
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon luci-i18n-base-zh-cn"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -342,6 +342,7 @@ jobs:
             fi
             echo "预装配置确认：${pkg}"
           done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::LuCI 简体中文语言选项未启用"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
           echo "全部核心插件已通过 .config 选择检查"
 
@@ -358,6 +359,7 @@ jobs:
           for pkg in $REQUIRED_PACKAGES; do
             grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::defconfig 丢弃了软件包：${pkg}"; exit 1; }
           done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::defconfig 丢弃了 LuCI 简体中文语言选项"; exit 1; }
 
           cp .config ../config/build.config
 
@@ -415,13 +417,14 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon luci-i18n-base-zh-cn; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
             fi
             echo "最终固件已包含：$pkg"
           done
+          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
