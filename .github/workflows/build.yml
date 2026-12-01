@@ -408,15 +408,25 @@ jobs:
           src = src.replace(fn_anchor, function + fn_anchor, 1)
           controller.write_text(src)
 
+          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
+          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
           html = view.read_text()
-          if 'id="passwall-outboard-status"' not in html:
-              marker = "</fieldset>"
-              if html.count(marker) != 1:
-                  raise SystemExit("Passwall status view fieldset closing anchor mismatch")
-              widget = '''
+          if 'id="passwall-outboard-status"' in html:
+              import re
+              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
+              view.write_text(html)
+
+          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
+          if not footer.is_file():
+              raise SystemExit("Argon footer template not found; cannot install global egress status")
+          template = footer.read_text()
+          marker = "</body>"
+          if template.count(marker) != 1:
+              raise SystemExit("Argon footer body closing anchor mismatch")
+          widget = """
           <style>
           #passwall-outboard-status {
-              position: fixed; left: 1rem; right: auto; bottom: .5rem; z-index: 20;
+              position: fixed; left: 1rem; right: auto; bottom: .5rem; z-index: 9999;
               padding: .5rem .8rem; border-radius: .375rem;
               background: #fff; color: #111;
               box-shadow: 0 0 2rem rgba(136,152,170,.3);
@@ -425,53 +435,55 @@ jobs:
           }
           #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
           #passwall-outboard-status .value { color: #111; font-weight: 800; }
-          @media (prefers-color-scheme: dark) {
-              #passwall-outboard-status { background: #fff; color: #111; }
-              #passwall-outboard-status .label,
-              #passwall-outboard-status .value { color: #111; }
-          }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
               <div class="label">Passwall 出口 IP</div>
               <span class="value" id="passwall-outboard-ip">正在检测…</span>
           </div>
           <script>
-          XHR.poll(10, '<%=api.url("ip")%>', null, function (x, data) {
+          (function() {
               var target = document.getElementById('passwall-outboard-ip');
-              if (!target) return;
-              if (data && data.outboard) {
-                  var code = (data.outboardip && data.outboardip.flag || '').toUpperCase();
-                  var flag = /^[A-Z]{2}$/.test(code)
-                      ? String.fromCodePoint(127397 + code.charCodeAt(0), 127397 + code.charCodeAt(1))
-                      : '🏳️';
-                  var country = (data.outboardip && data.outboardip.country) || '国家未知';
-                  target.textContent = flag + '  ' + data.outboard + ' · ' + country;
-              } else {
-                  target.textContent = '🏳️ 代理未连接 / 出口检测失败';
-              }
-          });
+              if (!target || typeof XHR === 'undefined') return;
+              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
+                  if (!target) return;
+                  if (data && data.outboard) {
+                      var code = (data.outboardip && data.outboardip.flag || '').toUpperCase();
+                      var flag = /^[A-Z]{2}$/.test(code)
+                          ? String.fromCodePoint(127397 + code.charCodeAt(0), 127397 + code.charCodeAt(1))
+                          : '🏳️';
+                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      target.textContent = flag + '  ' + data.outboard + ' · ' + country;
+                  } else {
+                      target.textContent = '🏳️ 代理未连接 / 出口检测失败';
+                  }
+              });
+          })();
           </script>
-          '''
-              html = html.replace(marker, widget + "\n" + marker, 1)
-              view.write_text(html)
+          """
+          if 'id="passwall-outboard-status"' not in template:
+              template = template.replace(marker, widget + "\\n" + marker, 1)
+              footer.write_text(template)
 
-          # 强制检查：路由、后端 SOCKS 查询、状态栏与 10 秒轮询必须同时存在。
+          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
           checks = [
               (controller.read_text(), 'call("outboard_ip")'),
               (controller.read_text(), "socks5h://127.0.0.1:%d"),
-              (view.read_text(), 'id="passwall-outboard-status"'),
-              (view.read_text(), 'XHR.poll(10'),
-              (view.read_text(), 'api.url("ip")'),
-              (view.read_text(), 'left: 1rem'),
-              (view.read_text(), 'color: #111'),
-              (view.read_text(), 'String.fromCodePoint(127397'),
-              (view.read_text(), 'Passwall 出口 IP'),
-              (view.read_text(), 'font: 800 .95rem'),
-              (controller.read_text(), '其他国家/地区')
+              (footer.read_text(), 'id="passwall-outboard-status"'),
+              (footer.read_text(), "XHR.poll(10"),
+              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
+              (footer.read_text(), "left: 1rem"),
+              (footer.read_text(), "color: #111"),
+              (footer.read_text(), "String.fromCodePoint(127397"),
+              (footer.read_text(), "Passwall 出口 IP"),
+              (footer.read_text(), "font: 800 .95rem"),
+              (controller.read_text(), "其他国家/地区")
           ]
           if not all(needle in content for content, needle in checks):
-              raise SystemExit("Passwall 出口 IP 状态栏补丁自检失败")
-          print("Passwall status bar: live proxy egress IP + country; SOCKS5H backend; 10s polling")
+              raise SystemExit("Global Passwall egress status bar patch self-check failed")
+          if 'id="passwall-outboard-status"' in view.read_text():
+              raise SystemExit("Passwall status widget must not remain page-local")
+          print("Global LuCI status bar: visible on all Argon pages; Passwall egress API; 10s polling")
+
           PY
 
           echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
