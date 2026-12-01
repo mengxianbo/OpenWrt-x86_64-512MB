@@ -478,7 +478,7 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' .config || { echo "::error::AdGuard Home binary inclusion disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
           grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' .config || { echo "::error::Turbo ACC flow offload disabled"; exit 1; }
           grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' .config || { echo "::error::Turbo ACC BBR disabled"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
