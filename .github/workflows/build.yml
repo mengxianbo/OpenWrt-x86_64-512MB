@@ -384,8 +384,20 @@ jobs:
                   if type(data) == "table" and data.success == true
                       and type(data.ip) == "string" and data.ip ~= "" then
                       result.outboard = data.ip
-                      result.outboardip.country = (type(data.country) == "string" and data.country ~= "") and data.country or "未知"
-                      result.outboardip.flag = (type(data.country_code) == "string" and data.country_code or "xx"):lower()
+                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
+                      local country_zh = {
+                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
+                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
+                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
+                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
+                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
+                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
+                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
+                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
+                      }
+                      result.outboardip.country = country_zh[code] or
+                          ((type(data.country) == "string" and data.country ~= "") and data.country or "未知")
+                      result.outboardip.flag = code:lower()
                   end
               end
 
