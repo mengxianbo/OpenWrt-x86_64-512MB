@@ -114,6 +114,21 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
+
+          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
+          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
+          # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
+          QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
+          test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
+          grep -Fq 'CARGO_PKG_VARS += QUICKFILE_VERSION=' "$QUICKFILE_MAKEFILE" || {
+            echo "::error::QuickFile Makefile 结构变化，拒绝盲目修补"
+            exit 1
+          }
+          if ! grep -Fq 'CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"; then
+            sed -i '/^CARGO_PKG_VARS += QUICKFILE_VERSION=/i CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"
+          fi
+          grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
+
           # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
