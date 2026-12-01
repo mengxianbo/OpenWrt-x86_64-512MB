@@ -325,66 +325,70 @@ jobs:
           from pathlib import Path
 
           path = Path("package/passwall-luci/luci-app-passwall/luasrc/model/cbi/passwall/client/node_list.lua")
-          text = path.read_text()
-          if 'local nixio = require "nixio"' not in text:
-              text = text.replace('local sys = api.sys\n', 'local sys = api.sys\nlocal nixio = require "nixio"\n', 1)
-          old = 'o = s:option(Flag, "show_node_info", translate("Show server address and port"))\no.default = "0"'
-          new = 'o = s:option(Flag, "show_node_info", translate("Show server address, resolved IP and port"))\no.default = "1"'
-          if old not in text:
+          source = path.read_text()
+          if 'local nixio = require "nixio"' not in source:
+              source = source.replace("local sys = api.sys\\n", 'local sys = api.sys\\nlocal nixio = require "nixio"\\n', 1)
+
+          old_option = """o = s:option(Flag, "show_node_info", translate("Show server address and port"))
+          o.default = "0" """
+          if old_option not in source:
+              old_option = 'o = s:option(Flag, "show_node_info", translate("Show server address and port"))\\no.default = "0"'
+          if old_option not in source:
               raise SystemExit("Passwall show_node_info setting anchor mismatch")
-          text = text.replace(old, new, 1)
-          text = text.replace('local show_node_info = m:get("@global_other[0]", "show_node_info") or "0"',
-                              'local show_node_info = m:get("@global_other[0]", "show_node_info") or "1"', 1)
-          anchor = 'local address = m:get(n, "address") or ""\n\tlocal port = m:get(n, "port") or ""\n'
-          insert = '''local address = m:get(n, "address") or ""
-          local port = m:get(n, "port") or ""
-          local resolved_ip = ""
-          if address ~= "" then
-              if datatypes.ip6addr(address) or datatypes.ip4addr(address) then
-                  resolved_ip = address
-              else
-                  local ok, records = pcall(nixio.getaddrinfo, address)
-                  if ok and type(records) == "table" then
-                      for _, record in ipairs(records) do
-                          if record.addr and record.addr ~= "" then
-                              resolved_ip = record.addr
-                              break
-                          end
-                      end
-                  end
-              end
-          end
-          '''
-          if anchor not in text:
+          source = source.replace(old_option, 'o = s:option(Flag, "show_node_info", translate("Show server address, resolved IP and port"))\\no.default = "1"', 1)
+          source = source.replace('local show_node_info = m:get("@global_other[0]", "show_node_info") or "0"',
+                                  'local show_node_info = m:get("@global_other[0]", "show_node_info") or "1"', 1)
+
+          anchor = """local address = m:get(n, "address") or ""
+          \tlocal port = m:get(n, "port") or ""
+          """
+          insert = """local address = m:get(n, "address") or ""
+          \tlocal port = m:get(n, "port") or ""
+          \tlocal resolved_ip = ""
+          \tif address ~= "" then
+          \t\tif datatypes.ip6addr(address) or datatypes.ip4addr(address) then
+          \t\t\tresolved_ip = address
+          \t\telse
+          \t\t\tlocal ok, records = pcall(nixio.getaddrinfo, address)
+          \t\t\tif ok and type(records) == "table" then
+          \t\t\t\tfor _, record in ipairs(records) do
+          \t\t\t\t\tif record.addr and record.addr ~= "" then
+          \t\t\t\t\t\tresolved_ip = record.addr
+          \t\t\t\t\t\tbreak
+          \t\t\t\t\tend
+          \t\t\t\tend
+          \t\t\tend
+          \t\tend
+          \tend
+          """
+          if anchor not in source:
               raise SystemExit("Passwall address/port render anchor mismatch")
-          text = text.replace(anchor, insert, 1)
-          old_display = '''if show_node_info == "1" then
-                  if datatypes.ip6addr(address) then
-                      str = str .. string.format("（[%s]:%s）", address, port)
-                  else
-                      str = str .. string.format("（%s:%s）", address, port)
-                  end
-              end'''
-          new_display = '''if show_node_info == "1" then
-                  local shown_ip = ""
-                  if resolved_ip ~= "" and resolved_ip ~= address then
-                      shown_ip = string.format("，IP: %s", resolved_ip)
-                  elseif resolved_ip ~= "" then
-                      shown_ip = string.format("，IP: %s", resolved_ip)
-                  end
-                  if datatypes.ip6addr(address) then
-                      str = str .. string.format("（[%s]:%s%s）", address, port, shown_ip)
-                  else
-                      str = str .. string.format("（%s:%s%s）", address, port, shown_ip)
-                  end
-              end'''
-          if old_display not in text:
+          source = source.replace(anchor, insert, 1)
+
+          old_display = """if show_node_info == "1" then
+          \t\tif datatypes.ip6addr(address) then
+          \t\t\tstr = str .. string.format("（[%s]:%s）", address, port)
+          \t\telse
+          \t\t\tstr = str .. string.format("（%s:%s）", address, port)
+          \t\tend
+          \tend"""
+          new_display = """if show_node_info == "1" then
+          \t\tlocal shown_ip = ""
+          \t\tif resolved_ip ~= "" then
+          \t\t\tshown_ip = string.format("，IP: %s", resolved_ip)
+          \t\tend
+          \t\tif datatypes.ip6addr(address) then
+          \t\t\tstr = str .. string.format("（[%s]:%s%s）", address, port, shown_ip)
+          \t\telse
+          \t\t\tstr = str .. string.format("（%s:%s%s）", address, port, shown_ip)
+          \t\tend
+          \tend"""
+          if old_display not in source:
               raise SystemExit("Passwall display format anchor mismatch")
-          text = text.replace(old_display, new_display, 1)
-          path.write_text(text)
+          source = source.replace(old_display, new_display, 1)
+          path.write_text(source)
           print("Passwall node list: resolved IP display enabled by default")
           PY
-
 
           echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
@@ -477,6 +481,14 @@ jobs:
           cd openwrt
           cp ../config/seed.config .config
 
+          # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
+          # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
+          git clone --depth 1 --branch luci https://github.com/chenmozhijin/turboacc.git /tmp/turboacc
+          mkdir -p package/turboacc
+          cp -a /tmp/turboacc/luci-app-turboacc package/turboacc/
+          test -f package/turboacc/luci-app-turboacc/Makefile
+          rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
+
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
@@ -499,13 +511,7 @@ jobs:
 
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
-          # Turbo ACC：使用官方 firewall4 兼容分支，仅启用官方软件流量分载与 BBR。
-          # 不启用 Shortcut-FE / FULLCONE，避免引入需要替换 firewall4/nftables 的额外补丁。
-          git clone --depth 1 --branch luci https://github.com/chenmozhijin/turboacc.git /tmp/turboacc
-          mkdir -p package/turboacc
-          cp -a /tmp/turboacc/luci-app-turboacc package/turboacc/
-          test -f package/turboacc/luci-app-turboacc/Makefile
-          ./scripts/feeds install -p luci luci-app-turboacc 2>/dev/null || true
+
 
           REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
@@ -578,7 +584,7 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' -o -name '*turboacc*.ipk' \
             -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
             -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
             -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
@@ -610,7 +616,7 @@ jobs:
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
-          Included plugins: Passwall, AdGuardHome, OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -639,7 +645,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall、AdGuardHome、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（节点 IP 显示）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
