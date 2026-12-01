@@ -2,6 +2,11 @@
 
 基于 OpenWrt 官方源码的 x86_64 自动编译项目。通过 GitHub Actions 自动拉取插件源码、编译固件、整理校验文件，并在构建成功后自动发布 GitHub Releases。
 
+## 项目状态概览
+
+- GitHub 主页：[mengxianbo](https://github.com/mengxianbo)
+- 项目方向：[专注于 OpenWrt、网络工具、代理相关实践与自动化项目](https://github.com/mengxianbo)
+
 ## 固件目标
 
 - 架构：x86_64 / x86_64 generic
@@ -11,13 +16,19 @@
 - 自动构建：GitHub Actions
 - 自动发布：GitHub Releases
 
-## 界面主题与语言\n\n- 默认使用 Argon 主题（固定上游 v3.1.0，适配 OpenWrt 24.10.3），采用接近 iStoreOS 的卡片式管理界面。\n- 首次启动自动设置 LuCI 语言为简体中文（`zh_cn`），并默认启用 Argon；内置 LuCI 基础中文包及可用插件中文包。\n\n## 内置插件
+## 界面主题与语言
+
+- 默认使用 Argon 主题（固定上游 v3.1.0，适配 OpenWrt 24.10.3），采用接近 iStoreOS 的卡片式管理界面。
+- 首次启动自动设置 LuCI 语言为简体中文（`zh_cn`），并默认启用 Argon；内置 LuCI 基础中文包及可用插件中文包。
+
+## 内置插件
 
 | 插件 | 说明 |
 |---|---|
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | AdGuard Home | 官方 `v1.1.0-b.1` x86_64 预编译版；首次打开网页管理界面使用安装向导设置管理员账号和密码 |
-| Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |\n| OpenRung | 使用本账号维护的 OpenRung OpenWrt 打包项目 |
+| Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
+| OpenRung | 使用本账号维护的 OpenRung OpenWrt 打包项目 |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
