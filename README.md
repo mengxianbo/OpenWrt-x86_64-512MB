@@ -2,10 +2,6 @@
 
 基于 OpenWrt 官方源码的 x86_64 自动编译项目。通过 GitHub Actions 自动拉取插件源码、编译固件、整理校验文件，并在构建成功后自动发布 GitHub Releases。
 
-## 项目状态概览
-
-- GitHub 主页：[mengxianbo](https://github.com/mengxianbo)
-- 项目方向：[专注于 OpenWrt、网络工具、代理相关实践与自动化项目](https://github.com/mengxianbo)
 
 ## 固件目标
 
