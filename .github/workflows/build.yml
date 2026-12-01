@@ -508,6 +508,52 @@ jobs:
           install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
           echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
 
+      - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS_DIR="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include"
+          test -d "$STATUS_DIR" || { echo "::error::未找到 LuCI 状态概览 include 目录"; exit 1; }
+          cat > "$STATUS_DIR/99_project_info.js" <<'EOF'
+          'use strict';
+          'require baseclass';
+
+          return baseclass.extend({
+            title: _('项目与作者'),
+
+            render: function() {
+              var profile = 'https://github.com/mengxianbo';
+              return E('div', { 'class': 'table' }, [
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('GitHub 主页') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ 'mengxianbo' ])
+                  ])
+                ]),
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('项目方向') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' ])
+                  ])
+                ])
+              ]);
+            }
+          });
+          EOF
+          test -s "$STATUS_DIR/99_project_info.js"
+          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/99_project_info.js"
+          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/99_project_info.js"
+          echo "LuCI 状态概览 GitHub profile/project links integrated"
+
       - name: 生成 x86_64 配置
         run: |
           set -euxo pipefail
