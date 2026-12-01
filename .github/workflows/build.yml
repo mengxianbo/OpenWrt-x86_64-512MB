@@ -626,6 +626,29 @@ jobs:
           mkdir -p package/turboacc
           cp -a /tmp/turboacc/custom/luci-app-turboacc package/turboacc/
           test -f package/turboacc/luci-app-turboacc/Makefile
+
+          # custom 分支的 TurboACC 包缺少 LuCI menu.d 菜单注册文件；
+          # 只有 JS 页面而没有菜单定义时，软件包即使安装成功，后台也不会出现入口。
+          mkdir -p package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d
+          cat > package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json <<'EOF'
+          {
+            "admin/network/turboacc": {
+              "title": "TurboACC",
+              "action": {
+                "type": "view",
+                "path": "turboacc"
+              },
+              "depends": {
+                "acl": [ "luci-app-turboacc" ],
+                "uci": { "turboacc": true }
+              }
+            }
+          }
+          EOF
+          python3 -m json.tool package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json >/dev/null
+          test -s package/turboacc/luci-app-turboacc/htdocs/luci-static/resources/view/turboacc.js
+          test -s package/turboacc/luci-app-turboacc/root/etc/uci-defaults/turboacc
+          test -s package/turboacc/luci-app-turboacc/root/etc/init.d/turboacc
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
