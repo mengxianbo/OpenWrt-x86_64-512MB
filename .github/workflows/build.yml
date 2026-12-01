@@ -479,8 +479,8 @@ jobs:
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
           grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' .config || { echo "::error::Turbo ACC flow offload disabled"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' .config || { echo "::error::Turbo ACC BBR disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' ../config/seed.config || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' ../config/seed.config || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
 
           # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
