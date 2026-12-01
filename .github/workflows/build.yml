@@ -115,6 +115,106 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
+          # 移除旧版 LuCI 插件内置的 admin/root 默认密码，确保新核心首次启动进入安装向导。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          app = Path("feeds/kenzo/luci-app-adguardhome")
+          template = app / "root/usr/share/AdGuardHome/AdGuardHome_template.yaml"
+          old_config = app / "root/etc/AdGuardHome.yaml"
+          if not template.is_file():
+              raise SystemExit("AdGuard Home LuCI template is missing")
+          content = template.read_text()
+          content, count = re.subn(
+              r"(?m)^users:\s*\n(?:[ \t]*-[^\n]*\n(?:[ \t]+[^\n]*\n)*)?",
+              "users: []\n",
+              content,
+              count=1
+          )
+          if count != 1 or "users: []" not in content:
+              raise SystemExit("Cannot clear default AdGuard Home users in template")
+          if re.search(r"(?m)^\s*password:", content):
+              raise SystemExit("Default AdGuard Home password remains in template")
+          template.write_text(content)
+          # 不打包旧版预置配置；init 脚本会从上面的空 users 模板初始化配置。
+          if old_config.exists():
+              old_config.unlink()
+          print("AdGuard Home first-run wizard: no bundled admin/root password")
+          PY
+          test ! -e feeds/kenzo/luci-app-adguardhome/root/etc/AdGuardHome.yaml
+          grep -Fq 'users: []' feeds/kenzo/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml
+
+          # AdGuard Home v1.1.0-b.1：使用官方 Linux amd64 预编译包。
+          # 此版本要求 Go 1.27.4；OpenWrt 24.10.3 目标工具链较旧，
+          # 直接从官方发布包安装可避免错误地用旧 Go 编译。
+          rm -rf package/feeds/kenzo/adguardhome package/adguardhome
+          mkdir -p package/adguardhome
+          cp -a feeds/kenzo/adguardhome/. package/adguardhome/
+          cat > package/adguardhome/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=adguardhome
+          PKG_VERSION:=1.1.0-b.1
+          PKG_RELEASE:=1
+          PKG_SOURCE:=AdGuardHome_linux_amd64.tar.gz
+          PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)
+          PKG_HASH:=1193d486bc27a98f11d8257d6904b3a4bd1f09cfa991627aa0de6bc596987b73
+          PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
+          PKG_LICENSE:=GPL-3.0-only
+          PKG_LICENSE_FILES:=LICENSE.txt
+          PKG_CPE_ID:=cpe:/a:adguard:adguardhome
+          PKG_MAINTAINER:=AdGuard Team
+          PKG_BUILD_PARALLEL:=1
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/adguardhome
+            SECTION:=net
+            CATEGORY:=Network
+            TITLE:=Network-wide ads and trackers blocking DNS server
+            URL:=https://github.com/AdguardTeam/AdGuardHome
+            DEPENDS:=+ca-bundle
+            USERID:=adguardhome=853:adguardhome=853
+          endef
+
+          define Package/adguardhome/conffiles
+          /etc/adguardhome/adguardhome.yaml
+          /etc/config/adguardhome
+          endef
+
+          define Package/adguardhome/description
+            Free and open source, powerful network-wide ads and trackers blocking DNS server.
+          endef
+
+          define Build/Prepare
+            mkdir -p $(PKG_BUILD_DIR)
+            tar -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR) --strip-components=1
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/adguardhome/install
+            $(INSTALL_DIR) $(1)/usr/bin
+            $(INSTALL_BIN) $(PKG_BUILD_DIR)/AdGuardHome $(1)/usr/bin/AdGuardHome
+            $(INSTALL_DIR) $(1)/etc/capabilities
+            $(INSTALL_CONF) ./files/adguardhome.json $(1)/etc/capabilities/adguardhome.json
+            $(INSTALL_DIR) $(1)/etc/config
+            $(INSTALL_CONF) ./files/adguardhome.conf $(1)/etc/config/adguardhome
+            $(INSTALL_DIR) $(1)/etc/init.d
+            $(INSTALL_BIN) ./files/adguardhome.init $(1)/etc/init.d/adguardhome
+            $(INSTALL_DIR) $(1)/etc/sysctl.d
+            $(INSTALL_CONF) ./files/adguardhome.sysctl $(1)/etc/sysctl.d/50-adguardhome.conf
+            $(INSTALL_DIR) $(1)/etc/uci-defaults
+            $(INSTALL_BIN) ./files/adguardhome.defaults $(1)/etc/uci-defaults/adguardhome
+          endef
+
+          $(eval $(call BuildPackage,adguardhome))
+          EOF
+          test -f package/adguardhome/files/adguardhome.init
+          grep -Fq 'PKG_VERSION:=1.1.0-b.1' package/adguardhome/Makefile
+
           # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
           # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
           # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
@@ -250,6 +350,76 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
 
+          # Passwall 节点列表显示节点域名/IP/端口；域名节点通过路由器 DNS 解析出 IP。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("package/passwall-luci/luci-app-passwall/luasrc/model/cbi/passwall/client/node_list.lua")
+          source = path.read_text()
+
+          if 'local nixio = require "nixio"' not in source:
+              source = source.replace("local sys = api.sys", 'local sys = api.sys\nlocal nixio = require "nixio"', 1)
+
+          source, count = re.subn(
+              r'o = s:option\(Flag, "show_node_info", translate\("Show server address and port"\)\)\no\.default = "0"',
+              'o = s:option(Flag, "show_node_info", translate("Show server address, resolved IP and port"))\no.default = "1"',
+              source, count=1
+          )
+          if count != 1:
+              raise SystemExit("Passwall show_node_info setting anchor mismatch")
+
+          source = source.replace(
+              'local show_node_info = m:get("@global_other[0]", "show_node_info") or "0"',
+              'local show_node_info = m:get("@global_other[0]", "show_node_info") or "1"', 1
+          )
+
+          anchor = 'local address = m:get(n, "address") or ""\n\tlocal port = m:get(n, "port") or ""\n'
+          insert = '''local address = m:get(n, "address") or ""
+          local port = m:get(n, "port") or ""
+          local resolved_ip = ""
+          if address ~= "" then
+              if datatypes.ip6addr(address) or datatypes.ip4addr(address) then
+                  resolved_ip = address
+              else
+                  local ok, records = pcall(nixio.getaddrinfo, address)
+                  if ok and type(records) == "table" then
+                      for _, record in ipairs(records) do
+                          if record.addr and record.addr ~= "" then
+                              resolved_ip = record.addr
+                              break
+                          end
+                      end
+                  end
+              end
+          end
+          '''
+          if anchor not in source:
+              raise SystemExit("Passwall address/port render anchor mismatch")
+          source = source.replace(anchor, insert, 1)
+
+          new_display = '''if show_node_info == "1" then
+                  local shown_ip = ""
+                  if resolved_ip ~= "" then
+                      shown_ip = string.format("，IP: %s", resolved_ip)
+                  end
+                  if datatypes.ip6addr(address) then
+                      str = str .. string.format("（[%s]:%s%s）", address, port, shown_ip)
+                  else
+                      str = str .. string.format("（%s:%s%s）", address, port, shown_ip)
+                  end
+              end'''
+          source, count = re.subn(
+              r'if show_node_info == "1" then\n\s*if datatypes\.ip6addr\(address\) then\n.*?\n\s*end\n\s*end',
+              new_display, source, count=1, flags=re.S
+          )
+          if count != 1:
+              raise SystemExit("Passwall display format anchor mismatch")
+
+          path.write_text(source)
+          print("Passwall node list: resolved IP display enabled by default")
+          PY
+
           echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
@@ -308,6 +478,9 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
+          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' .config || { echo "::error::AdGuard Home binary inclusion disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' .config || { echo "::error::Turbo ACC flow offload disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' .config || { echo "::error::Turbo ACC BBR disabled"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
 
           # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
@@ -341,6 +514,20 @@ jobs:
           cd openwrt
           cp ../config/seed.config .config
 
+          # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
+          # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
+          git init /tmp/turboacc
+          git -C /tmp/turboacc remote add origin https://github.com/mufeng05/turboacc.git
+          TURBOACC_COMMIT="ae412f5dffb2199bdd6c0a02a7bcba31ae0e544e"
+          git -C /tmp/turboacc fetch --depth 1 origin "$TURBOACC_COMMIT"
+          git -C /tmp/turboacc checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/turboacc rev-parse HEAD)" = "$TURBOACC_COMMIT"
+          echo "TURBOACC_COMMIT=$TURBOACC_COMMIT" >> "$GITHUB_ENV"
+          mkdir -p package/turboacc
+          cp -a /tmp/turboacc/custom/luci-app-turboacc package/turboacc/
+          test -f package/turboacc/luci-app-turboacc/Makefile
+          rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
+
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
@@ -363,7 +550,9 @@ jobs:
 
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+
+
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -434,7 +623,7 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' -o -name '*turboacc*.ipk' \
             -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
             -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
             -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
@@ -446,7 +635,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -466,7 +655,8 @@ jobs:
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
-          Included plugins: Passwall, AdGuardHome, OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Turbo ACC commit: $TURBOACC_COMMIT
+          Included plugins: Passwall 25.4.1, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -495,7 +685,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall、AdGuardHome、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（节点 IP 显示）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
