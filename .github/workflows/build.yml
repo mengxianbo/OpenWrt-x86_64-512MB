@@ -605,7 +605,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
