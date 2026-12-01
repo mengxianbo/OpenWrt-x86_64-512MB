@@ -449,8 +449,8 @@ jobs:
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
           grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' .config || { echo "::error::AdGuard Home binary inclusion disabled"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_OFFLOADING=y' .config || { echo "::error::Turbo ACC flow offload disabled"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_BBR_CCA=y' .config || { echo "::error::Turbo ACC BBR disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' .config || { echo "::error::Turbo ACC flow offload disabled"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' .config || { echo "::error::Turbo ACC BBR disabled"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
 
           # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
@@ -487,14 +487,14 @@ jobs:
           # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
           # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
           git init /tmp/turboacc
-          git -C /tmp/turboacc remote add origin https://github.com/chenmozhijin/turboacc.git
-          TURBOACC_COMMIT="530092c532839efb96e9f328d34dbf3adff4b557"
+          git -C /tmp/turboacc remote add origin https://github.com/mufeng05/turboacc.git
+          TURBOACC_COMMIT="ae412f5dffb2199bdd6c0a02a7bcba31ae0e544e"
           git -C /tmp/turboacc fetch --depth 1 origin "$TURBOACC_COMMIT"
           git -C /tmp/turboacc checkout --detach FETCH_HEAD
           test "$(git -C /tmp/turboacc rev-parse HEAD)" = "$TURBOACC_COMMIT"
           echo "TURBOACC_COMMIT=$TURBOACC_COMMIT" >> "$GITHUB_ENV"
           mkdir -p package/turboacc
-          cp -a /tmp/turboacc/luci-app-turboacc package/turboacc/
+          cp -a /tmp/turboacc/custom/luci-app-turboacc package/turboacc/
           test -f package/turboacc/luci-app-turboacc/Makefile
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
