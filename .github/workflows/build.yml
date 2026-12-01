@@ -323,69 +323,69 @@ jobs:
           # Passwall 节点列表显示节点域名/IP/端口；域名节点通过路由器 DNS 解析出 IP。
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           path = Path("package/passwall-luci/luci-app-passwall/luasrc/model/cbi/passwall/client/node_list.lua")
           source = path.read_text()
+
           if 'local nixio = require "nixio"' not in source:
-              source = source.replace("local sys = api.sys\\n", 'local sys = api.sys\\nlocal nixio = require "nixio"\\n', 1)
+              source = source.replace("local sys = api.sys", 'local sys = api.sys\nlocal nixio = require "nixio"', 1)
 
-          old_option = """o = s:option(Flag, "show_node_info", translate("Show server address and port"))
-          o.default = "0" """
-          if old_option not in source:
-              old_option = 'o = s:option(Flag, "show_node_info", translate("Show server address and port"))\\no.default = "0"'
-          if old_option not in source:
+          source, count = re.subn(
+              r'o = s:option\(Flag, "show_node_info", translate\("Show server address and port"\)\)\no\.default = "0"',
+              'o = s:option(Flag, "show_node_info", translate("Show server address, resolved IP and port"))\no.default = "1"',
+              source, count=1
+          )
+          if count != 1:
               raise SystemExit("Passwall show_node_info setting anchor mismatch")
-          source = source.replace(old_option, 'o = s:option(Flag, "show_node_info", translate("Show server address, resolved IP and port"))\\no.default = "1"', 1)
-          source = source.replace('local show_node_info = m:get("@global_other[0]", "show_node_info") or "0"',
-                                  'local show_node_info = m:get("@global_other[0]", "show_node_info") or "1"', 1)
 
-          anchor = """local address = m:get(n, "address") or ""
-          \tlocal port = m:get(n, "port") or ""
-          """
-          insert = """local address = m:get(n, "address") or ""
-          \tlocal port = m:get(n, "port") or ""
-          \tlocal resolved_ip = ""
-          \tif address ~= "" then
-          \t\tif datatypes.ip6addr(address) or datatypes.ip4addr(address) then
-          \t\t\tresolved_ip = address
-          \t\telse
-          \t\t\tlocal ok, records = pcall(nixio.getaddrinfo, address)
-          \t\t\tif ok and type(records) == "table" then
-          \t\t\t\tfor _, record in ipairs(records) do
-          \t\t\t\t\tif record.addr and record.addr ~= "" then
-          \t\t\t\t\t\tresolved_ip = record.addr
-          \t\t\t\t\t\tbreak
-          \t\t\t\t\tend
-          \t\t\t\tend
-          \t\t\tend
-          \t\tend
-          \tend
-          """
+          source = source.replace(
+              'local show_node_info = m:get("@global_other[0]", "show_node_info") or "0"',
+              'local show_node_info = m:get("@global_other[0]", "show_node_info") or "1"', 1
+          )
+
+          anchor = 'local address = m:get(n, "address") or ""\n\tlocal port = m:get(n, "port") or ""\n'
+          insert = '''local address = m:get(n, "address") or ""
+          local port = m:get(n, "port") or ""
+          local resolved_ip = ""
+          if address ~= "" then
+              if datatypes.ip6addr(address) or datatypes.ip4addr(address) then
+                  resolved_ip = address
+              else
+                  local ok, records = pcall(nixio.getaddrinfo, address)
+                  if ok and type(records) == "table" then
+                      for _, record in ipairs(records) do
+                          if record.addr and record.addr ~= "" then
+                              resolved_ip = record.addr
+                              break
+                          end
+                      end
+                  end
+              end
+          end
+          '''
           if anchor not in source:
               raise SystemExit("Passwall address/port render anchor mismatch")
           source = source.replace(anchor, insert, 1)
 
-          old_display = """if show_node_info == "1" then
-          \t\tif datatypes.ip6addr(address) then
-          \t\t\tstr = str .. string.format("（[%s]:%s）", address, port)
-          \t\telse
-          \t\t\tstr = str .. string.format("（%s:%s）", address, port)
-          \t\tend
-          \tend"""
-          new_display = """if show_node_info == "1" then
-          \t\tlocal shown_ip = ""
-          \t\tif resolved_ip ~= "" then
-          \t\t\tshown_ip = string.format("，IP: %s", resolved_ip)
-          \t\tend
-          \t\tif datatypes.ip6addr(address) then
-          \t\t\tstr = str .. string.format("（[%s]:%s%s）", address, port, shown_ip)
-          \t\telse
-          \t\t\tstr = str .. string.format("（%s:%s%s）", address, port, shown_ip)
-          \t\tend
-          \tend"""
-          if old_display not in source:
+          new_display = '''if show_node_info == "1" then
+                  local shown_ip = ""
+                  if resolved_ip ~= "" then
+                      shown_ip = string.format("，IP: %s", resolved_ip)
+                  end
+                  if datatypes.ip6addr(address) then
+                      str = str .. string.format("（[%s]:%s%s）", address, port, shown_ip)
+                  else
+                      str = str .. string.format("（%s:%s%s）", address, port, shown_ip)
+                  end
+              end'''
+          source, count = re.subn(
+              r'if show_node_info == "1" then\n\s*if datatypes\.ip6addr\(address\) then\n.*?\n\s*end\n\s*end',
+              new_display, source, count=1, flags=re.S
+          )
+          if count != 1:
               raise SystemExit("Passwall display format anchor mismatch")
-          source = source.replace(old_display, new_display, 1)
+
           path.write_text(source)
           print("Passwall node list: resolved IP display enabled by default")
           PY
