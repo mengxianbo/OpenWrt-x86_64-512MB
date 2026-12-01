@@ -433,7 +433,7 @@ jobs:
               <span id="passwall-outboard-ip">正在检测…</span>
           </div>
           <script>
-          XHR.poll(60, '<%=api.url("ip")%>', null, function (x, data) {
+          XHR.poll(10, '<%=api.url("ip")%>', null, function (x, data) {
               var target = document.getElementById('passwall-outboard-ip');
               if (!target) return;
               if (data && data.outboard) {
@@ -448,12 +448,12 @@ jobs:
               html = html.replace(marker, widget + "\n" + marker, 1)
               view.write_text(html)
 
-          # 强制检查：路由、后端 SOCKS 查询、状态栏与 60 秒轮询必须同时存在。
+          # 强制检查：路由、后端 SOCKS 查询、状态栏与 10 秒轮询必须同时存在。
           checks = [
               (controller.read_text(), 'call("outboard_ip")'),
               (controller.read_text(), "socks5h://127.0.0.1:%d"),
               (view.read_text(), 'id="passwall-outboard-status"'),
-              (view.read_text(), 'XHR.poll(60'),
+              (view.read_text(), 'XHR.poll(10'),
               (view.read_text(), 'api.url("ip")'),
               (view.read_text(), 'left: 1rem'),
               (view.read_text(), 'color: #dc2626'),
@@ -462,7 +462,7 @@ jobs:
           ]
           if not all(needle in content for content, needle in checks):
               raise SystemExit("Passwall 出口 IP 状态栏补丁自检失败")
-          print("Passwall status bar: live proxy egress IP + country; SOCKS5H backend; 60s polling")
+          print("Passwall status bar: live proxy egress IP + country; SOCKS5H backend; 10s polling")
           PY
 
           echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
