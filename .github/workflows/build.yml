@@ -115,6 +115,36 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
+          # 移除旧版 LuCI 插件内置的 admin/root 默认密码，确保新核心首次启动进入安装向导。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          app = Path("feeds/kenzo/luci-app-adguardhome")
+          template = app / "root/usr/share/AdGuardHome/AdGuardHome_template.yaml"
+          old_config = app / "root/etc/AdGuardHome.yaml"
+          if not template.is_file():
+              raise SystemExit("AdGuard Home LuCI template is missing")
+          content = template.read_text()
+          content, count = re.subn(
+              r"(?m)^users:\s*\n(?:[ \t]*-[^\n]*\n(?:[ \t]+[^\n]*\n)*)?",
+              "users: []\n",
+              content,
+              count=1
+          )
+          if count != 1 or "users: []" not in content:
+              raise SystemExit("Cannot clear default AdGuard Home users in template")
+          if re.search(r"(?m)^\s*password:", content):
+              raise SystemExit("Default AdGuard Home password remains in template")
+          template.write_text(content)
+          # 不打包旧版预置配置；init 脚本会从上面的空 users 模板初始化配置。
+          if old_config.exists():
+              old_config.unlink()
+          print("AdGuard Home first-run wizard: no bundled admin/root password")
+          PY
+          test ! -e feeds/kenzo/luci-app-adguardhome/root/etc/AdGuardHome.yaml
+          grep -Fq 'users: []' feeds/kenzo/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml
+
           # AdGuard Home v1.1.0-b.1：使用官方 Linux amd64 预编译包。
           # 此版本要求 Go 1.27.4；OpenWrt 24.10.3 目标工具链较旧，
           # 直接从官方发布包安装可避免错误地用旧 Go 编译。
