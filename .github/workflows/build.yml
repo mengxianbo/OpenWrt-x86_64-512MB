@@ -483,7 +483,13 @@ jobs:
 
           # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
           # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
-          git clone --depth 1 --branch luci https://github.com/chenmozhijin/turboacc.git /tmp/turboacc
+          git init /tmp/turboacc
+          git -C /tmp/turboacc remote add origin https://github.com/chenmozhijin/turboacc.git
+          TURBOACC_COMMIT="530092c532839efb96e9f328d34dbf3adff4b557"
+          git -C /tmp/turboacc fetch --depth 1 origin "$TURBOACC_COMMIT"
+          git -C /tmp/turboacc checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/turboacc rev-parse HEAD)" = "$TURBOACC_COMMIT"
+          echo "TURBOACC_COMMIT=$TURBOACC_COMMIT" >> "$GITHUB_ENV"
           mkdir -p package/turboacc
           cp -a /tmp/turboacc/luci-app-turboacc package/turboacc/
           test -f package/turboacc/luci-app-turboacc/Makefile
