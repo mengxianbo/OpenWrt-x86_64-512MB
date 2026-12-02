@@ -243,6 +243,33 @@ jobs:
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
+          # Lucky 降级到上一个官方稳定发布版 v2.27.2。
+          # v3.5.0 在当前 x86_64 LXC 设备上启动即 SIGSEGV；固定官方 v2.27.2 资产及其 GitHub Release SHA256。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          makefile = Path("feeds/kenzo/lucky/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("Lucky Makefile missing")
+          content = makefile.read_text()
+          content, count = re.subn(r"(?m)^PKG_VERSION:=.*$", "PKG_VERSION:=2.27.2", content, count=1)
+          if count != 1:
+              raise SystemExit("Cannot uniquely pin Lucky version")
+          content, count = re.subn(
+              r"(?m)^PKG_HASH:=.*$",
+              "PKG_HASH:=78adf3fa5e8869be0b1510cb7bcc755d57dccb13252989c8394a7207a392fe66",
+              content,
+              count=1
+          )
+          if count != 1:
+              raise SystemExit("Cannot uniquely pin Lucky SHA256")
+          makefile.write_text(content)
+          assert "PKG_VERSION:=2.27.2" in content
+          assert "PKG_HASH:=78adf3fa5e8869be0b1510cb7bcc755d57dccb13252989c8394a7207a392fe66" in content
+          print("Lucky pinned: v2.27.2 / x86_64 official asset SHA256 verified")
+          PY
+
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
           from pathlib import Path
@@ -820,6 +847,15 @@ jobs:
           echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
           echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
 
+      - name: 核验 Lucky 降级版本与官方校验和
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          grep -Fqx 'PKG_VERSION:=2.27.2' feeds/kenzo/lucky/Makefile
+          grep -Fqx 'PKG_HASH:=78adf3fa5e8869be0b1510cb7bcc755d57dccb13252989c8394a7207a392fe66' feeds/kenzo/lucky/Makefile
+          echo "Lucky version: 2.27.2"
+          echo "Lucky x86_64 official release SHA256 verified"
+
       - name: 下载源码包
         run: |
           set -euxo pipefail
@@ -880,7 +916,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Lucky version: 2.27.2 (official release binary)\nIncluded plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Lucky 2.27.2, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -909,7 +945,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Lucky 2.27.2（回退官方稳定版）、Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
