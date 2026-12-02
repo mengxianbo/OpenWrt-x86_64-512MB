@@ -42,6 +42,35 @@ jobs:
       ROOTFS_PARTSIZE: "512"
 
     steps:
+      - name: 清理 GitHub Runner 预装工具释放磁盘空间
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "===== 清理前磁盘空间 ====="
+          df -h
+          df -i
+          # 删除 Ubuntu Hosted Runner 中本次 OpenWrt x86_64 构建不需要的大型预装工具。
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          if command -v docker >/dev/null 2>&1; then
+            docker system prune -af || true
+          fi
+          echo "===== 清理后磁盘空间 ====="
+          df -h
+          df -i
+          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [ "$AVAIL_KB" -lt 8000000 ]; then
+            echo "::error::Runner 清理后可用磁盘仍少于 8GB，停止构建以避免再次写满磁盘"
+            exit 1
+          fi
+
       - name: 检出仓库
         uses: actions/checkout@v4
 
@@ -790,6 +819,15 @@ jobs:
           set -euxo pipefail
           cd openwrt
           make download -j8
+          echo "===== 下载完成后的磁盘空间 ====="
+          df -h
+          df -i
+          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [ "$AVAIL_KB" -lt 4000000 ]; then
+            echo "::error::源码下载后 Runner 可用磁盘少于 4GB，停止构建并保留诊断信息"
+            du -xhd1 "$GITHUB_WORKSPACE" 2>/dev/null | sort -h || true
+            exit 1
+          fi
 
       - name: 编译固件和软件包
         run: |
