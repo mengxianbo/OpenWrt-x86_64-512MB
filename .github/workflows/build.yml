@@ -77,7 +77,7 @@ jobs:
       - name: 安装编译依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install --no-install-recommends -y \
             build-essential clang flex bison g++ gawk gcc-multilib \
             g++-multilib gettext git libncurses-dev libssl-dev \
             python3 python3-setuptools rsync swig unzip zlib1g-dev \
@@ -289,6 +289,12 @@ jobs:
           # 核心二进制由插件运行时按设备架构从其上游下载，不混入旧 feed 的 lucky 包。
           rm -rf package/feeds/kenzo/luci-app-lucky package/feeds/kenzo/lucky package/luci-app-lucky
           git clone --depth 1 https://github.com/whzhni1/luci-app-lucky.git package/luci-app-lucky
+          # 上游仓库实际采用 luci-app-lucky/ 子目录布局；将包内容提升到 OpenWrt package 根目录。
+          if [ ! -s package/luci-app-lucky/Makefile ] && [ -s package/luci-app-lucky/luci-app-lucky/Makefile ]; then
+            shopt -s dotglob
+            mv package/luci-app-lucky/luci-app-lucky/* package/luci-app-lucky/
+            rmdir package/luci-app-lucky/luci-app-lucky
+          fi
           test -s package/luci-app-lucky/Makefile
           test -s package/luci-app-lucky/root/etc/init.d/lucky
           test -s package/luci-app-lucky/root/usr/libexec/lucky-update.sh
@@ -863,15 +869,17 @@ jobs:
           fi
           TOTAL_JOBS="$(nproc)"
           MEM_KB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
-          MEM_JOBS="$((MEM_KB / 2500000))"
+          # 每个并行编译任务按约 2GB 可用内存估算，避免内存闲置同时控制 OOM 风险。
+          MEM_JOBS="$((MEM_KB / 2000000))"
           [ "$MEM_JOBS" -ge 1 ] || MEM_JOBS=1
           JOBS="$TOTAL_JOBS"
           [ "$JOBS" -le "$MEM_JOBS" ] || JOBS="$MEM_JOBS"
-          [ "$JOBS" -le 6 ] || JOBS=6
+          [ "$JOBS" -le 8 ] || JOBS=8
           echo "CPU threads: $TOTAL_JOBS; available-memory limit: $MEM_JOBS; build jobs: $JOBS"
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig
-          ccache -M 5G
+          ccache -M 8G
+          ccache --set-config=compression=true
           ccache -s
           make -j"$JOBS" || {
             echo "::warning::并行编译失败，收集资源状态后改为单线程续编"
