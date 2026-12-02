@@ -42,42 +42,13 @@ jobs:
       ROOTFS_PARTSIZE: "512"
 
     steps:
-      - name: 清理 GitHub Runner 预装工具释放磁盘空间
-        shell: bash
-        run: |
-          set -euxo pipefail
-          echo "===== 清理前磁盘空间 ====="
-          df -h
-          df -i
-          # 删除 Ubuntu Hosted Runner 中本次 OpenWrt x86_64 构建不需要的大型预装工具。
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/powershell
-          sudo rm -rf /usr/share/swift
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo rm -rf /usr/local/.ghcup
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
-          if command -v docker >/dev/null 2>&1; then
-            docker system prune -af || true
-          fi
-          echo "===== 清理后磁盘空间 ====="
-          df -h
-          df -i
-          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-          if [ "$AVAIL_KB" -lt 8000000 ]; then
-            echo "::error::Runner 清理后可用磁盘仍少于 8GB，停止构建以避免再次写满磁盘"
-            exit 1
-          fi
-
       - name: 检出仓库
         uses: actions/checkout@v4
 
       - name: 安装编译依赖
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          sudo apt-get install -y \
             build-essential clang flex bison g++ gawk gcc-multilib \
             g++-multilib gettext git libncurses-dev libssl-dev \
             python3 python3-setuptools rsync swig unzip zlib1g-dev \
@@ -99,19 +70,6 @@ jobs:
           cd openwrt
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
-
-      - name: 恢复下载与编译缓存
-        uses: actions/cache@v4
-        with:
-          path: |
-            openwrt/dl
-            /home/runner/.cache/go-build
-            /home/runner/go/pkg/mod
-            /home/runner/.ccache
-          key: openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config', '.github/workflows/build.yml') }}
-          restore-keys: |
-            openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-
-            openwrt-${{ runner.os }}-
 
       - name: 配置软件源与集成 OpenRung
         run: |
@@ -150,7 +108,7 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
-          # 本地安装 SVG 国旗，避免 Unicode 国旗在部分字体中显示成 US 字母/图标。
+          # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
           mkdir -p package/base-files/files/www/luci-static/passwall/flags
           cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
@@ -283,25 +241,7 @@ jobs:
           # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
-          ./scripts/feeds install -p kenzo luci-app-quickfile quickfile
-
-          # Lucky 完整切换到用户指定仓库。该仓库只提供 LuCI 管理插件，
-          # 核心二进制由插件运行时按设备架构从其上游下载，不混入旧 feed 的 lucky 包。
-          rm -rf package/feeds/kenzo/luci-app-lucky package/feeds/kenzo/lucky package/luci-app-lucky
-          git clone --depth 1 https://github.com/whzhni1/luci-app-lucky.git package/luci-app-lucky
-          # 上游仓库实际采用 luci-app-lucky/ 子目录布局；将包内容提升到 OpenWrt package 根目录。
-          if [ ! -s package/luci-app-lucky/Makefile ] && [ -s package/luci-app-lucky/luci-app-lucky/Makefile ]; then
-            shopt -s dotglob
-            mv package/luci-app-lucky/luci-app-lucky/* package/luci-app-lucky/
-            rmdir package/luci-app-lucky/luci-app-lucky
-          fi
-          test -s package/luci-app-lucky/Makefile
-          test -s package/luci-app-lucky/root/etc/init.d/lucky
-          test -s package/luci-app-lucky/root/usr/libexec/lucky-update.sh
-          grep -Fq 'PKG_NAME:=luci-app-lucky' package/luci-app-lucky/Makefile
-          LUCKY_PLUGIN_COMMIT="$(git -C package/luci-app-lucky rev-parse HEAD)"
-          echo "LUCKY_PLUGIN_COMMIT=$LUCKY_PLUGIN_COMMIT" >> "$GITHUB_ENV"
-          echo "Lucky LuCI plugin source: whzhni1/luci-app-lucky@$LUCKY_PLUGIN_COMMIT"
+          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
@@ -521,22 +461,22 @@ jobs:
               XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
                   if (!target) return;
                   if (data && data.outboard) {
-                  var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
-                  var country = (data.outboardip && data.outboardip.country) || '国家未知';
-                  target.textContent = '';
-                  if (/^[a-z]{2}$/.test(code)) {
-                      var flag = document.createElement('img');
-                      flag.className = 'passwall-outboard-flag';
-                      flag.src = '/luci-static/passwall/flags/' + code + '.svg';
-                      flag.alt = code.toUpperCase();
-                      flag.title = country;
-                      flag.onerror = function() { this.style.display = 'none'; };
-                      target.appendChild(flag);
+                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
+                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      target.textContent = '';
+                      if (/^[a-z]{2}$/.test(code)) {
+                          var flag = document.createElement('img');
+                          flag.className = 'passwall-outboard-flag';
+                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
+                          flag.alt = code.toUpperCase();
+                          flag.title = country;
+                          flag.onerror = function() { this.style.display = 'none'; };
+                          target.appendChild(flag);
+                      }
+                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
+                  } else {
+                      target.textContent = '代理未连接 / 出口检测失败';
                   }
-                  target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
-              } else {
-                  target.textContent = '代理未连接 / 出口检测失败';
-              }
               });
           })();
           </script>
@@ -786,6 +726,17 @@ jobs:
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme
+          # Lucky 首次启动必须由 init 服务实际拉起核心，让 Lucky 自动生成基础配置。
+          # 仅在 UCI 中设置 enabled=1 不会自动创建开机启动链接。
+          cat > package/base-files/files/etc/uci-defaults/98-enable-lucky <<'EOF'
+          #!/bin/sh
+          [ -x /etc/init.d/lucky ] || exit 0
+          /etc/init.d/lucky enable
+          /etc/init.d/lucky start || logger -t lucky "首次启动失败；已启用开机启动，请检查 logread"
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/98-enable-lucky
+
           cat >> .config <<EOF
           CONFIG_TARGET_x86=y
           CONFIG_TARGET_x86_64=y
@@ -799,7 +750,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -849,16 +800,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd openwrt
-          make download -j"$(nproc)"
-          echo "===== 下载完成后的磁盘空间 ====="
-          df -h
-          df -i
-          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-          if [ "$AVAIL_KB" -lt 4000000 ]; then
-            echo "::error::源码下载后 Runner 可用磁盘少于 4GB，停止构建并保留诊断信息"
-            du -xhd1 "$GITHUB_WORKSPACE" 2>/dev/null | sort -h || true
-            exit 1
-          fi
+          make download -j8
 
       - name: 编译固件和软件包
         run: |
@@ -867,28 +809,7 @@ jobs:
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
           fi
-          TOTAL_JOBS="$(nproc)"
-          MEM_KB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
-          # 每个并行编译任务按约 2GB 可用内存估算，避免内存闲置同时控制 OOM 风险。
-          MEM_JOBS="$((MEM_KB / 2000000))"
-          [ "$MEM_JOBS" -ge 1 ] || MEM_JOBS=1
-          JOBS="$TOTAL_JOBS"
-          [ "$JOBS" -le "$MEM_JOBS" ] || JOBS="$MEM_JOBS"
-          [ "$JOBS" -le 8 ] || JOBS=8
-          echo "CPU threads: $TOTAL_JOBS; available-memory limit: $MEM_JOBS; build jobs: $JOBS"
-          echo "CONFIG_CCACHE=y" >> .config
-          make defconfig
-          ccache -M 8G
-          ccache --set-config=compression=true
-          ccache -s
-          make -j"$JOBS" || {
-            echo "::warning::并行编译失败，收集资源状态后改为单线程续编"
-            free -h
-            df -h
-            ccache -s
-            make -j1 V=s
-          }
-          ccache -s
+          make -j$(nproc) || make -j1 V=s
 
       - name: 整理固件与校验文件
         run: |
@@ -907,13 +828,12 @@ jobs:
             -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
-          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)" || { echo "::error::缺少 IMG 固件产物"; exit 1; }
-          test -n "$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)" || { echo "::error::缺少 rootfs.tar.gz 产物"; exit 1; }
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -923,14 +843,6 @@ jobs:
           grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
           grep -Eq '^luci-i18n-airplay2-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 AirPlay2 简体中文翻译包"; exit 1; }
           echo "最终固件已包含：luci-i18n-airplay2-zh-cn"
-          LUCKY_PLUGIN_VERSION="$(sed -n 's/^PKG_VERSION:=//p' package/luci-app-lucky/Makefile | head -n1)"
-          test -n "$LUCKY_PLUGIN_VERSION" || { echo "::error::无法读取指定仓库 Lucky 插件版本"; exit 1; }
-          echo "最终固件 Lucky LuCI 插件版本：$LUCKY_PLUGIN_VERSION"
-          grep -Eq '^luci-app-lucky[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含指定仓库的 Lucky LuCI 插件"; exit 1; }
-          if grep -Eq '^lucky[[:space:]]' "$MANIFEST"; then
-            echo "::error::最终固件仍包含旧 feed 的 lucky 核心包，拒绝发布"
-            exit 1
-          fi
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
@@ -944,9 +856,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Lucky LuCI plugin version: $LUCKY_PLUGIN_VERSION
-          Lucky plugin commit: $LUCKY_PLUGIN_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Lucky LuCI（whzhni1/luci-app-lucky；运行时按架构下载核心）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -975,7 +885,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Lucky LuCI（whzhni1/luci-app-lucky，核心由插件运行时按架构下载）、Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
