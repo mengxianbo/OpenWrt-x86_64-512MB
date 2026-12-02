@@ -108,6 +108,15 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
+          # 本地安装 SVG 国旗，避免 Unicode 国旗在部分字体中显示成 US 字母/图标。
+          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
+          mkdir -p package/base-files/files/www/luci-static/passwall/flags
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
+          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
+          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
+          echo "Local SVG flags installed: $(find package/base-files/files/www/luci-static/passwall/flags -maxdepth 1 -name '*.svg' | wc -l)"
+
           # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
           for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
             rm -rf "feeds/packages/net/$pkg"
@@ -435,6 +444,11 @@ jobs:
           }
           #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
           #passwall-outboard-status .value { color: #111; font-weight: 800; }
+          #passwall-outboard-status .passwall-outboard-flag {
+              display: inline-block; width: 1.35rem; height: .95rem;
+              object-fit: cover; vertical-align: -.08rem; margin-right: .25rem;
+              border: 1px solid rgba(0,0,0,.12); border-radius: 2px;
+          }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
               <div class="label">Passwall 出口 IP</div>
@@ -447,15 +461,22 @@ jobs:
               XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
                   if (!target) return;
                   if (data && data.outboard) {
-                      var code = (data.outboardip && data.outboardip.flag || '').toUpperCase();
-                      var flag = /^[A-Z]{2}$/.test(code)
-                          ? String.fromCodePoint(127397 + code.charCodeAt(0), 127397 + code.charCodeAt(1))
-                          : '🏳️';
-                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
-                      target.textContent = flag + '  ' + data.outboard + ' · ' + country;
-                  } else {
-                      target.textContent = '🏳️ 代理未连接 / 出口检测失败';
+                  var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
+                  var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                  target.textContent = '';
+                  if (/^[a-z]{2}$/.test(code)) {
+                      var flag = document.createElement('img');
+                      flag.className = 'passwall-outboard-flag';
+                      flag.src = '/luci-static/passwall/flags/' + code + '.svg';
+                      flag.alt = code.toUpperCase();
+                      flag.title = country;
+                      flag.onerror = function() { this.style.display = 'none'; };
+                      target.appendChild(flag);
                   }
+                  target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
+              } else {
+                  target.textContent = '代理未连接 / 出口检测失败';
+              }
               });
           })();
           </script>
@@ -473,7 +494,9 @@ jobs:
               (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
               (footer.read_text(), "left: 1rem"),
               (footer.read_text(), "color: #111"),
-              (footer.read_text(), "String.fromCodePoint(127397"),
+              (footer.read_text(), "passwall-outboard-flag"),
+              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
+              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
               (footer.read_text(), "Passwall 出口 IP"),
               (footer.read_text(), "font: 800 .95rem"),
               (controller.read_text(), "其他国家/地区")
@@ -703,13 +726,37 @@ jobs:
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme
-          # Lucky 首次启动必须由 init 服务实际拉起核心，让 Lucky 自动生成基础配置。
-          # 仅在 UCI 中设置 enabled=1 不会自动创建开机启动链接。
+          # Lucky 首次启动：固定配置目录、启动核心并检查基础配置是否生成。
+          LUCKY_UCI="feeds/kenzo/lucky/files/luckyuci"
+          test -s "$LUCKY_UCI" || { echo "::error::Lucky 默认 UCI 配置文件缺失"; exit 1; }
+          grep -q "option configdir" "$LUCKY_UCI" || cat >> "$LUCKY_UCI" <<'EOF'
+          option configdir '/etc/config/lucky.daji'
+          EOF
           cat > package/base-files/files/etc/uci-defaults/98-enable-lucky <<'EOF'
           #!/bin/sh
           [ -x /etc/init.d/lucky ] || exit 0
-          /etc/init.d/lucky enable
-          /etc/init.d/lucky start || logger -t lucky "首次启动失败；已启用开机启动，请检查 logread"
+          CONFIG_DIR="$(uci -q get lucky.@lucky[0].configdir)"
+          [ -n "$CONFIG_DIR" ] || CONFIG_DIR="/etc/config/lucky.daji"
+          uci -q set lucky.@lucky[0].configdir="$CONFIG_DIR"
+          uci -q set lucky.@lucky[0].enabled='1'
+          uci -q commit lucky
+          mkdir -p "$CONFIG_DIR"
+          chmod 0700 "$CONFIG_DIR"
+          /etc/init.d/lucky enable || logger -t lucky "无法启用开机启动"
+          /etc/init.d/lucky restart || logger -t lucky "首次启动失败；检查 logread"
+          n=0
+          while [ "$n" -lt 30 ]; do
+              if [ -x /usr/bin/lucky ] && /usr/bin/lucky -baseConfInfo -cd "$CONFIG_DIR" >/tmp/lucky-base-init-check.json 2>/dev/null &&
+                 grep -q '"BaseConfigure"[[:space:]]*:[[:space:]]*{' /tmp/lucky-base-init-check.json; then
+                  rm -f /tmp/lucky-base-init-check.json
+                  logger -t lucky "基础配置初始化完成"
+                  exit 0
+              fi
+              n=$((n + 1))
+              sleep 1
+          done
+          logger -t lucky "基础配置仍未生成；检查 /usr/bin/lucky -baseConfInfo -cd $CONFIG_DIR"
+          rm -f /tmp/lucky-base-init-check.json
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/98-enable-lucky
