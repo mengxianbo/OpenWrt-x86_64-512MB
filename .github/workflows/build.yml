@@ -903,6 +903,12 @@ jobs:
           grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
           grep -Eq '^luci-i18n-airplay2-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 AirPlay2 简体中文翻译包"; exit 1; }
           echo "最终固件已包含：luci-i18n-airplay2-zh-cn"
+          grep -Eq '^lucky[[:space:]]+-[[:space:]]+2\.27\.2-' "$MANIFEST" || {
+            echo "::error::最终固件中的 Lucky 版本不是 2.27.2"
+            grep -E '^lucky[[:space:]]' "$MANIFEST" || true
+            exit 1
+          }
+          echo "最终固件 Lucky 版本已确认：2.27.2"
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
@@ -916,7 +922,8 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Lucky version: 2.27.2 (official release binary)\nIncluded plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Lucky 2.27.2, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Lucky version: 2.27.2 (official release binary)
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Lucky 2.27.2, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
