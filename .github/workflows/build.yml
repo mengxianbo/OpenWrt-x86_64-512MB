@@ -888,11 +888,85 @@ jobs:
           Turbo ACC commit: $TURBOACC_COMMIT
           Lucky package version: $LUCKY_PACKAGE_VERSION (upstream feed; no forced downgrade)
           Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Lucky (upstream feed), AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
-          Removed: DDNS-GO
+          OpenWrt rootfs excludes DDNS-GO; a separate DDNS-GO LXC replacement bundle is included
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
           (cd release && sha256sum * > SHA256SUMS)
           ls -lah release
+
+      - name: 打包 DDNS-GO LXC x86_64 替换包
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/ddns-go-lxc release
+          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/jeessy2/ddns-go/releases/latest)"
+          VERSION="$(jq -r '.tag_name' <<<"$RELEASE_JSON" | sed 's/^v//')"
+          ASSET="ddns-go_${VERSION}_linux_x86_64.tar.gz"
+          URL="$(jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .browser_download_url' <<<"$RELEASE_JSON")"
+          CHECKSUM_URL="$(jq -r '.assets[] | select(.name == "checksums.txt") | .browser_download_url' <<<"$RELEASE_JSON")"
+          test -n "$URL" && test -n "$CHECKSUM_URL" || { echo "::error::DDNS-GO 官方 Release 缺少 Linux x86_64 包或 checksums.txt"; exit 1; }
+          curl -fL --retry 3 "$URL" -o /tmp/ddns-go-lxc/ddns-go.tar.gz
+          curl -fL --retry 3 "$CHECKSUM_URL" -o /tmp/ddns-go-lxc/checksums.txt
+          EXPECTED="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f {print $1; exit}' /tmp/ddns-go-lxc/checksums.txt)"
+          test -n "$EXPECTED" || { echo "::error::官方 checksums.txt 中没有 $ASSET"; exit 1; }
+          echo "$EXPECTED  /tmp/ddns-go-lxc/ddns-go.tar.gz" | sha256sum -c -
+          MEMBER="$(tar -tzf /tmp/ddns-go-lxc/ddns-go.tar.gz | grep -E '(^|/)ddns-go
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：${{ env.OPENWRT_VERSION }}
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Lucky（上游版本，不强制降级）、Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - DDNS-GO 不安装进 OpenWrt 根文件系统；另附 LXC 专用替换包
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+
+ | head -n 1)"
+          test -n "$MEMBER" || { echo "::error::官方归档中未找到 ddns-go 可执行文件"; exit 1; }
+          tar -xzf /tmp/ddns-go-lxc/ddns-go.tar.gz -C /tmp/ddns-go-lxc "$MEMBER"
+          install -m 0755 "/tmp/ddns-go-lxc/$MEMBER" /tmp/ddns-go-lxc/ddns-go
+          /tmp/ddns-go-lxc/ddns-go -h >/tmp/ddns-go-lxc/help.txt 2>&1 || true
+          install -m 0755 scripts/ddns-go-lxc/install-ddns-go-lxc.sh /tmp/ddns-go-lxc/
+          install -m 0644 scripts/ddns-go-lxc/README.md /tmp/ddns-go-lxc/
+          cat > /tmp/ddns-go-lxc/BUILD-INFO.txt <<EOF
+          Product: DDNS-GO LXC replacement bundle
+          Upstream: https://github.com/jeessy2/ddns-go
+          Version: v${VERSION}
+          Architecture: Linux x86_64
+          Asset: ${ASSET}
+          SHA256: ${EXPECTED}
+          Target: existing Debian/Ubuntu systemd LXC guest under Proxmox VE
+          OpenWrt firmware Lucky: retained; this bundle only replaces Lucky inside the LXC guest
+          EOF
+          mkdir -p /tmp/ddns-go-package
+          cp /tmp/ddns-go-lxc/ddns-go /tmp/ddns-go-lxc/install-ddns-go-lxc.sh /tmp/ddns-go-lxc/README.md /tmp/ddns-go-lxc/BUILD-INFO.txt /tmp/ddns-go-package/
+          (cd /tmp/ddns-go-package && sha256sum ddns-go install-ddns-go-lxc.sh README.md BUILD-INFO.txt > SHA256SUMS)
+          tar -C /tmp -czf "release/DDNS-GO-LXC-x86_64-v${VERSION}.tar.gz" ddns-go-package
+          cp /tmp/ddns-go-package/BUILD-INFO.txt release/DDNS-GO-LXC-BUILD-INFO.txt
+          cp /tmp/ddns-go-package/SHA256SUMS release/DDNS-GO-LXC-SHA256SUMS
+          echo "DDNS-GO LXC bundle prepared: v${VERSION}"
+          ls -lh release/DDNS-GO-LXC-*
 
       - name: 上传 Actions 构建产物
         uses: actions/upload-artifact@v4
@@ -917,7 +991,7 @@ jobs:
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
             - 插件：Lucky（上游版本，不强制降级）、Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
-            - 已移除：DDNS-GO
+            - DDNS-GO 不安装进 OpenWrt 根文件系统；另附 LXC 专用替换包
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
             请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
