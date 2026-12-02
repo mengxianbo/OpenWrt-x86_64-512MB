@@ -925,4 +925,79 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
 
+  build-lucky-lxc:
+    name: 构建 LXC Lucky x86_64 修复包
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
 
+      - name: 下载并核验 Lucky 官方 Linux x86_64 程序
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          VERSION="3.5.0"
+          URL="https://github.com/gdy666/lucky/releases/download/v${VERSION}/lucky_${VERSION}_Linux_x86_64.tar.gz"
+          EXPECTED_SHA256="51de79d5ccac4f22fc0b3b311f7f6641b92d6469066dc135e73bb717f843b816"
+          mkdir -p /tmp/lucky-upstream /tmp/lucky-package
+          curl -fL --retry 3 --connect-timeout 20 "$URL" -o /tmp/lucky-upstream/lucky.tar.gz
+          echo "$EXPECTED_SHA256  /tmp/lucky-upstream/lucky.tar.gz" | sha256sum -c -
+          MEMBER="$(tar -tzf /tmp/lucky-upstream/lucky.tar.gz | grep -E '(^|/)lucky$' | head -n 1)"
+          test -n "$MEMBER" || { echo "::error::官方归档中未找到 lucky 可执行文件"; exit 1; }
+          tar -xzf /tmp/lucky-upstream/lucky.tar.gz -C /tmp/lucky-upstream "$MEMBER"
+          install -m 0755 "/tmp/lucky-upstream/$MEMBER" /tmp/lucky-package/lucky
+          set +e
+          timeout 10 /tmp/lucky-package/lucky -h >/tmp/lucky-help.txt 2>&1
+          RC=$?
+          set -e
+          if [[ "$RC" -eq 139 || "$RC" -eq 124 || "$RC" -gt 2 ]]; then
+            cat /tmp/lucky-help.txt || true
+            echo "::error::官方 Lucky Linux x86_64 二进制冒烟测试失败，退出码 $RC"
+            exit 1
+          fi
+          install -m 0755 scripts/lucky-lxc/install-lucky-lxc.sh /tmp/lucky-package/
+          install -m 0755 scripts/lucky-lxc/diagnose-lucky-lxc.sh /tmp/lucky-package/
+          install -m 0644 scripts/lucky-lxc/README.md /tmp/lucky-package/
+          cat > /tmp/lucky-package/BUILD-INFO.txt <<EOF
+          Product: Lucky LXC repair bundle
+          Architecture: Linux x86_64
+          Upstream version: v${VERSION}
+          Upstream asset: lucky_${VERSION}_Linux_x86_64.tar.gz
+          Upstream SHA256: ${EXPECTED_SHA256}
+          Binary smoke test exit code: ${RC}
+          Note: Current upstream source is not published beyond v1.4.10; this bundle packages the official upstream v${VERSION} binary and does not claim to compile proprietary current source.
+          EOF
+          (cd /tmp/lucky-package && sha256sum lucky install-lucky-lxc.sh diagnose-lucky-lxc.sh README.md BUILD-INFO.txt > SHA256SUMS)
+          mkdir -p release-lucky-lxc
+          tar -C /tmp -czf "release-lucky-lxc/Lucky-LXC-x86_64-v${VERSION}.tar.gz" lucky-package
+          cp /tmp/lucky-package/BUILD-INFO.txt release-lucky-lxc/
+          cp /tmp/lucky-package/SHA256SUMS release-lucky-lxc/
+          ls -lah release-lucky-lxc
+
+      - name: 上传 LXC Lucky 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lucky-LXC-x86_64
+          path: release-lucky-lxc/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-lucky-lxc:
+    name: 将 LXC Lucky 修复包附加到固件 Release
+    needs: [build, build-lucky-lxc]
+    if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载 LXC Lucky 构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: Lucky-LXC-x86_64
+          path: release-lucky-lxc
+
+      - name: 附加到本次固件 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ inputs.openwrt_version || 'v24.10.3' }}-${{ github.run_number }}
+          files: release-lucky-lxc/*
+          fail_on_unmatched_files: true
