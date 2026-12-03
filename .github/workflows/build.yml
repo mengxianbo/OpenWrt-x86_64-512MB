@@ -535,7 +535,8 @@ jobs:
               echo "::warning::Go 构建/依赖下载失败，第 ${attempt}/4 次；10 秒后重试"
               sleep 10
               attempt=$((attempt + 1))
-            done            echo "::error::Go 构建连续 4 次失败"
+            done
+            echo "::error::Go 构建连续 4 次失败"
             return 1
           }
           (
@@ -714,7 +715,8 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
-          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。          mkdir -p package/base-files/files/etc/uci-defaults
+          # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
+          mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
           [ -x /usr/sbin/nginx ] || exit 0
