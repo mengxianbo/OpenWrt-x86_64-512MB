@@ -747,7 +747,7 @@ jobs:
               sed -i '/^[[:space:]]*deny all;/i allow 0.0.0.0/0;' "$RESTRICT"
           fi
 
-          uci -q delete firewall.allow_wan_web
+          uci -q delete firewall.allow_wan_web 2>/dev/null || true
           uci set firewall.allow_wan_web=rule
           uci set firewall.allow_wan_web.name='Allow-WAN-LuCI-Management'
           uci set firewall.allow_wan_web.src='wan'
