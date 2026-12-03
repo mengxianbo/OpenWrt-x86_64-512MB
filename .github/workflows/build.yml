@@ -424,22 +424,26 @@ jobs:
           <style>
           #passwall-outboard-status {
               position: fixed; left: 50%; bottom: .65rem; transform: translateX(-50%);
-              z-index: 9999; min-width: 15rem; max-width: calc(100vw - 2rem);
-              padding: .55rem 1.1rem .65rem; border-radius: .7rem;
+              z-index: 9999; min-width: 0; max-width: calc(100vw - 2rem);
+              padding: .45rem .85rem; border-radius: .65rem;
               background: rgba(255,255,255,.97); color: #111;
               box-shadow: 0 2px 22px rgba(0,0,0,.22);
               font: 800 1rem/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
               text-align: center; pointer-events: none;
           }
-          #passwall-outboard-status .value { display: block; color: #111; font-weight: 900; overflow-wrap: anywhere; }
+          #passwall-outboard-status .value {
+              display: flex; align-items: center; justify-content: center; gap: .65rem;
+              color: #111; font-weight: 900; white-space: nowrap; overflow-wrap: normal;
+          }
           #passwall-outboard-status .passwall-outboard-flag {
-              display: block; width: 3.6rem; height: 2.4rem; object-fit: cover;
-              margin: .2rem auto .25rem; border: 1px solid rgba(0,0,0,.16);
+              display: block; flex: 0 0 auto; width: 2.4rem; height: 1.6rem; object-fit: cover;
+              margin: 0; border: 1px solid rgba(0,0,0,.16);
               border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
           }
           @media (max-width: 600px) {
-              #passwall-outboard-status { bottom: .35rem; min-width: 12rem; padding: .4rem .75rem; }
-              #passwall-outboard-status .passwall-outboard-flag { width: 3.2rem; height: 2.13rem; }
+              #passwall-outboard-status { bottom: .35rem; padding: .4rem .65rem; }
+              #passwall-outboard-status .value { gap: .5rem; font-size: .9rem; }
+              #passwall-outboard-status .passwall-outboard-flag { width: 2.25rem; height: 1.5rem; }
           }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
@@ -482,7 +486,8 @@ jobs:
               (footer.read_text(), 'id="passwall-outboard-status"'),
               (footer.read_text(), "XHR.poll(10"),
               (footer.read_text(), "left: 50%"),
-              (footer.read_text(), "width: 3.6rem"),
+              (footer.read_text(), "display: flex; align-items: center; justify-content: center; gap: .65rem;"),
+              (footer.read_text(), "width: 2.4rem"),
               (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
           ]
           if not all(needle in body for body, needle in checks):
