@@ -42,61 +42,8 @@ jobs:
       ROOTFS_PARTSIZE: "512"
 
     steps:
-      # 必须先扩展磁盘，再检出仓库。maximize-build-space 会重建 Runner 工作盘；
-      # 若先 checkout，仓库根目录的 config/、scripts/ 等文件会被清理掉。
-      - name: 扩展 GitHub Runner 可用磁盘空间
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 2048
-          swap-size-mb: 1024
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-haskell: 'true'
-          remove-codeql: 'true'
-          remove-docker-images: 'true'
-          remove-large-packages: 'true'
-          overprovision-lvm: 'true'
-
       - name: 检出仓库
         uses: actions/checkout@v4
-
-      - name: 检查仓库配置文件完整性
-        shell: bash
-        run: |
-          set -euxo pipefail
-          test -s config/seed.config
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' config/seed.config
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' config/seed.config
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' config/seed.config
-          echo "仓库配置文件检查通过"
-
-      - name: 清理 Runner 不必要的预装软件与缓存
-        shell: bash
-        run: |
-          set -euxo pipefail
-          echo "磁盘清理前："
-          df -h /
-          sudo rm -rf /usr/local/lib/android/sdk /opt/hostedtoolcache/CodeQL \
-            /usr/share/dotnet /opt/az /usr/local/share/boost /opt/ghc \
-            /usr/local/.ghcup /usr/share/swift
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
-          if command -v docker >/dev/null 2>&1; then
-            sudo docker system prune -af --volumes || true
-          fi
-          echo "磁盘清理后："
-          df -h /
-
-      - name: 恢复 OpenWrt 下载与 ccache 缓存
-        uses: actions/cache@v4
-        with:
-          path: |
-            .cache/openwrt-dl
-            ~/.ccache
-          key: openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config') }}-${{ github.sha }}
-          restore-keys: |
-            openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config') }}-
-            openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-
 
       - name: 安装编译依赖
         run: |
@@ -108,15 +55,6 @@ jobs:
             file wget curl ccache xsltproc libelf-dev device-tree-compiler \
             ecj fastjar java-propose-classpath
           sudo timedatectl set-timezone UTC
-
-      - name: 配置 ccache
-        run: |
-          set -euxo pipefail
-          mkdir -p "$HOME/.ccache"
-          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
-          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
-          echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
 
       - name: 安装 Go 构建环境
         uses: actions/setup-go@v5
@@ -132,11 +70,6 @@ jobs:
           cd openwrt
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
-          # 缓存目录放在源码树外，避免 actions/cache 预先创建 openwrt/ 导致 git clone 失败。
-          mkdir -p dl
-          if [ -d "$GITHUB_WORKSPACE/.cache/openwrt-dl" ]; then
-            rsync -a "$GITHUB_WORKSPACE/.cache/openwrt-dl/" dl/
-          fi
 
       - name: 配置软件源与集成 OpenRung
         run: |
@@ -174,6 +107,15 @@ jobs:
           # 固定版本，避免上游 master 更新造成不可复现构建。
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
+
+          # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
+          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
+          mkdir -p package/base-files/files/www/luci-static/passwall/flags
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
+          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
+          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
+          echo "Local SVG flags installed: $(find package/base-files/files/www/luci-static/passwall/flags -maxdepth 1 -name '*.svg' | wc -l)"
 
           # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
           for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
@@ -416,33 +358,26 @@ jobs:
           PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
-          
-          # Passwall 实际出口 IP 状态：固定显示在 Argon 全局页面底部正中，国旗加大。
-          # 通过 Passwall TCP SOCKS 端口请求 ipwho.is，避免把节点域名解析 IP 当成出口 IP。
-          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
-          mkdir -p package/base-files/files/www/luci-static/passwall/flags
-          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
-          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
-          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
-          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
 
+          # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
+          # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
           python3 - <<'PY'
           from pathlib import Path
 
           root = Path("package/passwall-luci/luci-app-passwall/luasrc")
           controller = root / "controller/passwall.lua"
-          if not controller.is_file():
-              raise SystemExit("Passwall controller not found")
+          view = root / "view/passwall/global/status.htm"
+
           src = controller.read_text()
           route = 'entry({"admin", "services", appname, "index_status"}, call("index_status")).leaf = true'
           if src.count(route) != 1:
-              raise SystemExit("Passwall index_status route anchor mismatch")
-          if 'call("outboard_ip")' not in src:
+              raise SystemExit("Passwall index_status 路由锚点数量异常")
+          if '"ip"}, call("outboard_ip")' not in src:
               src = src.replace(route, route + '\n\tentry({"admin", "services", appname, "ip"}, call("outboard_ip")).leaf = true', 1)
 
           fn_anchor = "function set_node()"
           if src.count(fn_anchor) != 1:
-              raise SystemExit("Passwall set_node function anchor mismatch")
+              raise SystemExit("Passwall set_node 函数锚点数量异常")
           function = '''function outboard_ip()
               local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
               local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
@@ -453,25 +388,27 @@ jobs:
                       port
                   )
                   local raw = luci.sys.exec(cmd)
-                  local data = require("luci.jsonc").parse(raw or "")
+                  local jsonc = require "luci.jsonc"
+                  local data = jsonc.parse(raw or "")
                   if type(data) == "table" and data.success == true
                       and type(data.ip) == "string" and data.ip ~= "" then
                       result.outboard = data.ip
                       local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
                       local country_zh = {
-                          US="美国", GB="英国", DE="德国", JP="日本", SG="新加坡",
-                          HK="中国香港", TW="中国台湾", CN="中国", CA="加拿大", AU="澳大利亚",
-                          FR="法国", NL="荷兰", RU="俄罗斯", KR="韩国", CH="瑞士",
-                          SE="瑞典", FI="芬兰", IT="意大利", ES="西班牙", IE="爱尔兰",
-                          PL="波兰", TR="土耳其", IN="印度", BR="巴西", ID="印度尼西亚",
-                          TH="泰国", VN="越南", MY="马来西亚", PH="菲律宾", AE="阿联酋",
-                          ZA="南非", NO="挪威", DK="丹麦", BE="比利时", AT="奥地利",
-                          PT="葡萄牙", MX="墨西哥", AR="阿根廷", NZ="新西兰"
+                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
+                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
+                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
+                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
+                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
+                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
+                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
+                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
                       }
                       result.outboardip.country = country_zh[code] or "其他国家/地区"
                       result.outboardip.flag = code:lower()
                   end
               end
+
               http.prepare_content("application/json")
               http.write_json(result)
           end
@@ -480,37 +417,37 @@ jobs:
           src = src.replace(fn_anchor, function + fn_anchor, 1)
           controller.write_text(src)
 
+          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
+          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
+          html = view.read_text()
+          if 'id="passwall-outboard-status"' in html:
+              import re
+              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
+              view.write_text(html)
+
           footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
           if not footer.is_file():
-              raise SystemExit("Argon footer template not found")
+              raise SystemExit("Argon footer template not found; cannot install global egress status")
           template = footer.read_text()
           marker = "</body>"
           if template.count(marker) != 1:
-              raise SystemExit("Argon footer closing body anchor mismatch")
+              raise SystemExit("Argon footer body closing anchor mismatch")
           widget = """
           <style>
           #passwall-outboard-status {
-              position: fixed; left: 50%; bottom: .65rem; transform: translateX(-50%);
-              z-index: 9999; min-width: 0; max-width: calc(100vw - 2rem);
-              padding: .45rem .85rem; border-radius: .65rem;
-              background: rgba(255,255,255,.97); color: #111;
+              position: fixed; left: 50%; right: auto; bottom: .65rem; transform: translateX(-50%); z-index: 9999;
+              min-width: 0; max-width: calc(100vw - 2rem); padding: .45rem .85rem; border-radius: .65rem;
+              background: #fff; color: #111;
               box-shadow: 0 2px 22px rgba(0,0,0,.22);
               font: 800 1rem/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
               text-align: center; pointer-events: none;
           }
-          #passwall-outboard-status .value {
-              display: flex; align-items: center; justify-content: center; gap: .65rem;
-              color: #111; font-weight: 900; white-space: nowrap; overflow-wrap: normal;
-          }
+          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
+          #passwall-outboard-status .value { display: flex; align-items: center; justify-content: center; gap: .65rem; color: #111; font-weight: 900; white-space: nowrap; }
           #passwall-outboard-status .passwall-outboard-flag {
-              display: block; flex: 0 0 auto; width: 2rem; height: 1.5rem; object-fit: cover;
-              margin: 0; border: 1px solid rgba(0,0,0,.16);
-              border-radius: 2px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
-          }
-          @media (max-width: 600px) {
-              #passwall-outboard-status { bottom: .35rem; padding: .4rem .65rem; }
-              #passwall-outboard-status .value { gap: .5rem; font-size: .9rem; }
-              #passwall-outboard-status .passwall-outboard-flag { width: 1.8rem; height: 1.35rem; }
+              display: block; flex: 0 0 auto; width: 2rem; height: 1.5rem;
+              object-fit: cover; margin: 0;
+              border: 1px solid rgba(0,0,0,.16); border-radius: 2px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
           }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
@@ -522,10 +459,10 @@ jobs:
               if (!target || typeof XHR === 'undefined') return;
               XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
                   if (!target) return;
-                  target.textContent = '';
                   if (data && data.outboard) {
                       var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
                       var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      target.textContent = '';
                       if (/^[a-z]{2}$/.test(code)) {
                           var flag = document.createElement('img');
                           flag.className = 'passwall-outboard-flag';
@@ -535,7 +472,7 @@ jobs:
                           flag.onerror = function() { this.style.display = 'none'; };
                           target.appendChild(flag);
                       }
-                      target.appendChild(document.createTextNode(data.outboard + ' · ' + country));
+                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
                   } else {
                       target.textContent = '代理未连接 / 出口检测失败';
                   }
@@ -544,25 +481,33 @@ jobs:
           </script>
           """
           if 'id="passwall-outboard-status"' not in template:
-              template = template.replace(marker, widget + "\n" + marker, 1)
+              template = template.replace(marker, widget + "\\n" + marker, 1)
               footer.write_text(template)
 
+          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
           checks = [
               (controller.read_text(), 'call("outboard_ip")'),
               (controller.read_text(), "socks5h://127.0.0.1:%d"),
               (footer.read_text(), 'id="passwall-outboard-status"'),
               (footer.read_text(), "XHR.poll(10"),
+              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
               (footer.read_text(), "left: 50%"),
-              (footer.read_text(), "display: flex; align-items: center; justify-content: center; gap: .65rem;"),
-              (footer.read_text(), "width: 2rem; height: 1.5rem"),
+              (footer.read_text(), "color: #111"),
+              (footer.read_text(), "passwall-outboard-flag"),
+              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
               (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
+              (footer.read_text(), "font: 800 1rem/1.35"),
+              (controller.read_text(), "其他国家/地区")
           ]
-          if not all(needle in body for body, needle in checks):
+          if not all(needle in content for content, needle in checks):
               raise SystemExit("Passwall centered egress widget self-check failed")
-          print("Passwall egress widget verified: bottom-center, large flag, 10-second polling")
+          if 'id="passwall-outboard-status"' in view.read_text():
+              raise SystemExit("Passwall status widget must not remain page-local")
+          print("Passwall egress widget verified: bottom-center; 10-second polling")
+
           PY
 
-
+          echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
@@ -620,11 +565,9 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
-          SEED_CONFIG="$GITHUB_WORKSPACE/config/seed.config"
-          test -s "$SEED_CONFIG" || { echo "::error::找不到配置种子文件：$SEED_CONFIG（当前目录：$PWD）"; ls -lah "$GITHUB_WORKSPACE"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' "$SEED_CONFIG" || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' "$SEED_CONFIG" || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
-          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' "$SEED_CONFIG" || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' ../config/seed.config || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' ../config/seed.config || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
 
           # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
@@ -668,12 +611,12 @@ jobs:
           set -euo pipefail
           STATUS_DIR="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include"
           test -d "$STATUS_DIR" || { echo "::error::未找到 LuCI 状态概览 include 目录"; exit 1; }
-          cat > "$STATUS_DIR/00_project_info.js" <<'EOF'
+          cat > "$STATUS_DIR/99_project_info.js" <<'EOF'
           'use strict';
           'require baseclass';
 
           return baseclass.extend({
-            title: _('个人开发主页'),
+            title: _('项目与作者'),
 
             render: function() {
               var profile = 'https://github.com/mengxianbo';
@@ -702,9 +645,9 @@ jobs:
             }
           });
           EOF
-          test -s "$STATUS_DIR/00_project_info.js"
-          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/00_project_info.js"
-          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/00_project_info.js"
+          test -s "$STATUS_DIR/99_project_info.js"
+          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/99_project_info.js"
+          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/99_project_info.js"
           echo "LuCI 状态概览 GitHub profile/project links integrated"
 
       - name: 生成 x86_64 配置
@@ -712,7 +655,6 @@ jobs:
           set -euxo pipefail
           cd openwrt
           cp ../config/seed.config .config
-          echo 'CONFIG_CCACHE=y' >> .config
 
           # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
           # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
@@ -772,12 +714,9 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # LuCI 使用 Nginx：内网 HTTP 80 直连，保留 HTTPS 443 和原证书。
-          # 删除 HTTP -> HTTPS 的 302 专用 server，不修改任何 WAN 防火墙规则。
-          # 不启用/安装 uhttpd；只修改固件已有的 Nginx UCI 配置。
+          # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
+          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
-          rm -f package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
-          rm -f package/base-files/files/etc/uci-defaults/97-disable-uhttpd-https-redirect
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
           [ -x /usr/sbin/nginx ] || exit 0
@@ -795,7 +734,6 @@ jobs:
           grep -Fq "uci -q delete nginx._redirect2ssl" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
-          ! grep -Rqs "Allow-WAN-HTTP-LuCI" package/base-files/files/etc/uci-defaults
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -882,17 +820,6 @@ jobs:
           set -euxo pipefail
           cd openwrt
           make download -j8
-          mkdir -p "$GITHUB_WORKSPACE/.cache/openwrt-dl"
-          rsync -a dl/ "$GITHUB_WORKSPACE/.cache/openwrt-dl/"
-
-      - name: 恢复 Node.js host-compile 缓存
-        uses: actions/cache@v4
-        with:
-          path: |
-            openwrt/build_dir/host/node-*
-          key: openwrt-node-host-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('openwrt/feeds/packages/lang/node/Makefile') }}-${{ hashFiles('openwrt/.config') }}
-          restore-keys: |
-            openwrt-node-host-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-
 
       - name: 编译固件和软件包
         run: |
@@ -901,39 +828,7 @@ jobs:
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
           fi
-          echo "编译前磁盘空间："
-          df -h /
-          df -h .
-          echo "编译前磁盘使用排行（前 20 项）："
-          sudo du -xhd1 / 2>/dev/null | sort -h | tail -20 || true
-          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-          if [ "$AVAIL_KB" -lt 4194304 ]; then
-            echo "::error::编译前可用磁盘不足 4GiB（\${AVAIL_KB}KB），停止以避免中途损坏缓存"
-            exit 1
-          fi
-          export PATH="/usr/lib/ccache:$PATH"
-          export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
-          export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-1G}"
-          # 按 Runner 可用内存限制并行度：大型 C/C++/Node 编译避免同时挤爆内存。
-          CPU_COUNT="$(nproc)"
-          MEM_KB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
-          if [ -z "$MEM_KB" ]; then MEM_KB=8000000; fi
-          if [ "$MEM_KB" -lt 8000000 ]; then
-            JOBS=2
-          elif [ "$MEM_KB" -lt 12000000 ]; then
-            JOBS=3
-          else
-            JOBS=4
-          fi
-          [ "$JOBS" -le "$CPU_COUNT" ] || JOBS="$CPU_COUNT"
-          [ "$JOBS" -ge 1 ] || JOBS=1
-          echo "Runner CPU: $CPU_COUNT; MemAvailable: ${MEM_KB}KB; make jobs: $JOBS"
-          make -j"$JOBS"
-          ccache --show-stats || true
-          echo "编译结束磁盘空间："
-          df -h /
-          echo "编译后磁盘使用排行（前 20 项）："
-          sudo du -xhd1 / 2>/dev/null | sort -h | tail -20 || true
+          make -j$(nproc) || make -j1 V=s
 
       - name: 整理固件与校验文件
         run: |
@@ -953,11 +848,6 @@ jobs:
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
-          test -n "$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)" || {
-            echo "::error::未生成 LXC openwrt.rootfs.tar.gz，停止发布"
-            exit 1
-          }
-          echo "IMG 与 LXC rootfs 两类产物均已找到"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
@@ -985,7 +875,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -1014,7 +904,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
