@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            openwrt/dl
+            .cache/openwrt-dl
             ~/.ccache
           key: openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config') }}-${{ github.sha }}
           restore-keys: |
@@ -107,6 +107,11 @@ jobs:
           cd openwrt
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          # 缓存目录放在源码树外，避免 actions/cache 预先创建 openwrt/ 导致 git clone 失败。
+          mkdir -p dl
+          if [ -d "$GITHUB_WORKSPACE/.cache/openwrt-dl" ]; then
+            rsync -a "$GITHUB_WORKSPACE/.cache/openwrt-dl/" dl/
+          fi
 
       - name: 配置软件源与集成 OpenRung
         run: |
@@ -838,6 +843,8 @@ jobs:
           set -euxo pipefail
           cd openwrt
           make download -j8
+          mkdir -p "$GITHUB_WORKSPACE/.cache/openwrt-dl"
+          rsync -a dl/ "$GITHUB_WORKSPACE/.cache/openwrt-dl/"
 
       - name: 编译固件和软件包
         run: |
