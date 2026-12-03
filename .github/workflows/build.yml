@@ -45,6 +45,21 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
+      # OpenWrt 全量构建会超过 GitHub 标准 Runner 默认可用磁盘；
+      # 先扩展工作盘空间，再执行下面的定向清理。
+      - name: 扩展 GitHub Runner 可用磁盘空间
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          swap-size-mb: 1024
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+          remove-large-packages: 'true'
+          overprovision-lvm: 'true'
+
       - name: 清理 Runner 不必要的预装软件与缓存
         shell: bash
         run: |
@@ -89,7 +104,7 @@ jobs:
           set -euxo pipefail
           mkdir -p "$HOME/.ccache"
           echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-          echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
           echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
           echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
 
@@ -877,9 +892,16 @@ jobs:
           echo "编译前磁盘空间："
           df -h /
           df -h .
+          echo "编译前磁盘使用排行（前 20 项）："
+          sudo du -xhd1 / 2>/dev/null | sort -h | tail -20 || true
+          AVAIL_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [ "$AVAIL_KB" -lt 4194304 ]; then
+            echo "::error::编译前可用磁盘不足 4GiB（\${AVAIL_KB}KB），停止以避免中途损坏缓存"
+            exit 1
+          fi
           export PATH="/usr/lib/ccache:$PATH"
           export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
-          export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
+          export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-1G}"
           # 按 Runner 可用内存限制并行度：大型 C/C++/Node 编译避免同时挤爆内存。
           CPU_COUNT="$(nproc)"
           MEM_KB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
@@ -898,6 +920,8 @@ jobs:
           ccache --show-stats || true
           echo "编译结束磁盘空间："
           df -h /
+          echo "编译后磁盘使用排行（前 20 项）："
+          sudo du -xhd1 / 2>/dev/null | sort -h | tail -20 || true
 
       - name: 整理固件与校验文件
         run: |
