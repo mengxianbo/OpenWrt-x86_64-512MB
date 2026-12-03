@@ -431,7 +431,6 @@ jobs:
               font: 800 1rem/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
               text-align: center; pointer-events: none;
           }
-          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; }
           #passwall-outboard-status .value { display: block; color: #111; font-weight: 900; overflow-wrap: anywhere; }
           #passwall-outboard-status .passwall-outboard-flag {
               display: block; width: 3.6rem; height: 2.4rem; object-fit: cover;
@@ -444,7 +443,6 @@ jobs:
           }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
-              <div class="label">Passwall 当前出口</div>
               <span class="value" id="passwall-outboard-ip">正在检测…</span>
           </div>
           <script>
@@ -485,7 +483,6 @@ jobs:
               (footer.read_text(), "XHR.poll(10"),
               (footer.read_text(), "left: 50%"),
               (footer.read_text(), "width: 3.6rem"),
-              (footer.read_text(), "Passwall 当前出口"),
               (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
           ]
           if not all(needle in body for body, needle in checks):
