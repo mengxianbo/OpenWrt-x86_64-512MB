@@ -177,7 +177,6 @@ jobs:
           PKG_BUILD_PARALLEL:=1
 
           include $(INCLUDE_DIR)/package.mk
-
           define Package/adguardhome
             SECTION:=net
             CATEGORY:=Network
@@ -358,7 +357,6 @@ jobs:
           PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
-
           # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
           # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
           python3 - <<'PY'
@@ -537,8 +535,7 @@ jobs:
               echo "::warning::Go 构建/依赖下载失败，第 ${attempt}/4 次；10 秒后重试"
               sleep 10
               attempt=$((attempt + 1))
-            done
-            echo "::error::Go 构建连续 4 次失败"
+            done            echo "::error::Go 构建连续 4 次失败"
             return 1
           }
           (
@@ -717,8 +714,7 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
-          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。
-          mkdir -p package/base-files/files/etc/uci-defaults
+          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。          mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
           [ -x /usr/sbin/nginx ] || exit 0
@@ -736,6 +732,33 @@ jobs:
           grep -Fq "uci -q delete nginx._redirect2ssl" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+
+          # Nginx IPv4 全来源访问 + WAN LuCI 管理端口放行。
+          # 按用户确认：LAN/WAN 均使用 0.0.0.0/0；WAN 仅开放 TCP 80/443，公网暴露有安全风险。
+          # uci-defaults 同时进入 IMG 与 rootfs.tar.gz，首次启动时应用到两种产物。
+          cat > package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin <<'EOF'
+          #!/bin/sh
+          set -eu
+
+          RESTRICT=/etc/nginx/restrict_locally
+          if [ -f "$RESTRICT" ] && ! grep -Fqx 'allow 0.0.0.0/0;' "$RESTRICT"; then
+              sed -i '/^[[:space:]]*deny all;/i allow 0.0.0.0/0;' "$RESTRICT"
+          fi
+
+          uci -q delete firewall.allow_wan_web
+          uci set firewall.allow_wan_web=rule
+          uci set firewall.allow_wan_web.name='Allow-WAN-LuCI-Management'
+          uci set firewall.allow_wan_web.src='wan'
+          uci set firewall.allow_wan_web.proto='tcp'
+          uci set firewall.allow_wan_web.dest_port='80 443'
+          uci set firewall.allow_wan_web.target='ACCEPT'
+          uci set firewall.allow_wan_web.family='ipv4'
+          uci commit firewall
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin
+          grep -Fq 'allow 0.0.0.0/0;' package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin
+          grep -Fq "uci set firewall.allow_wan_web.dest_port='80 443'" package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -851,6 +874,13 @@ jobs:
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
+          # 为 PVE LXC 提供固定文件名；内容与本次构建的 OpenWrt rootfs tarball 完全一致。
+          ROOTFS_ARCHIVE="$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)"
+          test -n "$ROOTFS_ARCHIVE" || { echo "::error::未生成 LXC rootfs tar.gz"; exit 1; }
+          cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/96-nginx-allow-all-wan-admin'
+          echo "LXC rootfs archive verified: openwrt.rootfs.tar.gz"
+
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
@@ -873,6 +903,8 @@ jobs:
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
+          LuCI access: Nginx allows all IPv4 sources (0.0.0.0/0); WAN firewall allows TCP 80/443 from all IPv4 sources (public exposure risk)
+          LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
@@ -897,8 +929,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
-          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
-          body: |
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}          body: |
             ## OpenWrt x86_64 512MB 定制固件
 
             - OpenWrt：${{ env.OPENWRT_VERSION }}
@@ -914,5 +945,4 @@ jobs:
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
-
 
