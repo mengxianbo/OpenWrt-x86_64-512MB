@@ -177,6 +177,7 @@ jobs:
           PKG_BUILD_PARALLEL:=1
 
           include $(INCLUDE_DIR)/package.mk
+
           define Package/adguardhome
             SECTION:=net
             CATEGORY:=Network
@@ -357,6 +358,7 @@ jobs:
           PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
+
           # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
           # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
           python3 - <<'PY'
@@ -931,7 +933,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
-          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}          body: |
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
             ## OpenWrt x86_64 512MB 定制固件
 
             - OpenWrt：${{ env.OPENWRT_VERSION }}
