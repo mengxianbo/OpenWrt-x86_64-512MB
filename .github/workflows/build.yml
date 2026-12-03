@@ -108,15 +108,6 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
-          # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
-          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
-          mkdir -p package/base-files/files/www/luci-static/passwall/flags
-          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
-          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
-          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
-          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
-          echo "Local SVG flags installed: $(find package/base-files/files/www/luci-static/passwall/flags -maxdepth 1 -name '*.svg' | wc -l)"
-
           # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
           for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
             rm -rf "feeds/packages/net/$pkg"
@@ -359,157 +350,6 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
 
-          # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
-          # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
-          python3 - <<'PY'
-          from pathlib import Path
-
-          root = Path("package/passwall-luci/luci-app-passwall/luasrc")
-          controller = root / "controller/passwall.lua"
-          view = root / "view/passwall/global/status.htm"
-
-          src = controller.read_text()
-          route = 'entry({"admin", "services", appname, "index_status"}, call("index_status")).leaf = true'
-          if src.count(route) != 1:
-              raise SystemExit("Passwall index_status 路由锚点数量异常")
-          if '"ip"}, call("outboard_ip")' not in src:
-              src = src.replace(route, route + '\n\tentry({"admin", "services", appname, "ip"}, call("outboard_ip")).leaf = true', 1)
-
-          fn_anchor = "function set_node()"
-          if src.count(fn_anchor) != 1:
-              raise SystemExit("Passwall set_node 函数锚点数量异常")
-          function = '''function outboard_ip()
-              local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
-              local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
-
-              if port and port >= 1 and port <= 65535 then
-                  local cmd = string.format(
-                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 8 --proxy socks5h://127.0.0.1:%d https://ipwho.is/ 2>/dev/null",
-                      port
-                  )
-                  local raw = luci.sys.exec(cmd)
-                  local jsonc = require "luci.jsonc"
-                  local data = jsonc.parse(raw or "")
-                  if type(data) == "table" and data.success == true
-                      and type(data.ip) == "string" and data.ip ~= "" then
-                      result.outboard = data.ip
-                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
-                      local country_zh = {
-                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
-                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
-                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
-                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
-                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
-                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
-                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
-                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
-                      }
-                      result.outboardip.country = country_zh[code] or "其他国家/地区"
-                      result.outboardip.flag = code:lower()
-                  end
-              end
-
-              http.prepare_content("application/json")
-              http.write_json(result)
-          end
-
-          '''
-          src = src.replace(fn_anchor, function + fn_anchor, 1)
-          controller.write_text(src)
-
-          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
-          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
-          html = view.read_text()
-          if 'id="passwall-outboard-status"' in html:
-              import re
-              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
-              view.write_text(html)
-
-          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
-          if not footer.is_file():
-              raise SystemExit("Argon footer template not found; cannot install global egress status")
-          template = footer.read_text()
-          marker = "</body>"
-          if template.count(marker) != 1:
-              raise SystemExit("Argon footer body closing anchor mismatch")
-          widget = """
-          <style>
-          #passwall-outboard-status {
-              position: fixed; left: 1rem; right: auto; bottom: .5rem; z-index: 9999;
-              padding: .5rem .8rem; border-radius: .375rem;
-              background: #fff; color: #111;
-              box-shadow: 0 0 2rem rgba(136,152,170,.3);
-              font: 800 .95rem/1.3 -apple-system,BlinkMacSystemFont,sans-serif;
-              text-align: left;
-          }
-          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
-          #passwall-outboard-status .value { color: #111; font-weight: 800; }
-          #passwall-outboard-status .passwall-outboard-flag {
-              display: inline-block; width: 1.35rem; height: .95rem;
-              object-fit: cover; vertical-align: -.08rem; margin-right: .25rem;
-              border: 1px solid rgba(0,0,0,.12); border-radius: 2px;
-          }
-          </style>
-          <div id="passwall-outboard-status" aria-live="polite">
-              <div class="label">Passwall 出口 IP</div>
-              <span class="value" id="passwall-outboard-ip">正在检测…</span>
-          </div>
-          <script>
-          (function() {
-              var target = document.getElementById('passwall-outboard-ip');
-              if (!target || typeof XHR === 'undefined') return;
-              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
-                  if (!target) return;
-                  if (data && data.outboard) {
-                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
-                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
-                      target.textContent = '';
-                      if (/^[a-z]{2}$/.test(code)) {
-                          var flag = document.createElement('img');
-                          flag.className = 'passwall-outboard-flag';
-                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
-                          flag.alt = code.toUpperCase();
-                          flag.title = country;
-                          flag.onerror = function() { this.style.display = 'none'; };
-                          target.appendChild(flag);
-                      }
-                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
-                  } else {
-                      target.textContent = '代理未连接 / 出口检测失败';
-                  }
-              });
-          })();
-          </script>
-          """
-          if 'id="passwall-outboard-status"' not in template:
-              template = template.replace(marker, widget + "\\n" + marker, 1)
-              footer.write_text(template)
-
-          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
-          checks = [
-              (controller.read_text(), 'call("outboard_ip")'),
-              (controller.read_text(), "socks5h://127.0.0.1:%d"),
-              (footer.read_text(), 'id="passwall-outboard-status"'),
-              (footer.read_text(), "XHR.poll(10"),
-              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
-              (footer.read_text(), "left: 1rem"),
-              (footer.read_text(), "color: #111"),
-              (footer.read_text(), "passwall-outboard-flag"),
-              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
-              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
-              (footer.read_text(), "Passwall 出口 IP"),
-              (footer.read_text(), "font: 800 .95rem"),
-              (controller.read_text(), "其他国家/地区")
-          ]
-          if not all(needle in content for content, needle in checks):
-              raise SystemExit("Global Passwall egress status bar patch self-check failed")
-          if 'id="passwall-outboard-status"' in view.read_text():
-              raise SystemExit("Passwall status widget must not remain page-local")
-          print("Global LuCI status bar: visible on all Argon pages; Passwall egress API; 10s polling")
-
-          PY
-
-          echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
@@ -856,7 +696,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -885,7 +725,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
