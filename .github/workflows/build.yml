@@ -758,6 +758,27 @@ jobs:
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/97-disable-uhttpd-https-redirect
 
+          # 默认允许 WAN 区域通过 HTTP 访问 LuCI：放行 TCP 80 入站。
+          # 不限制 family，让规则同时适用于 WAN 区域内的 IPv4 / IPv6 流量。
+          # 仅开放 HTTP 管理端口；不开放 SSH、HTTPS 或其他管理端口。
+          cat > package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci <<'EOF'
+          #!/bin/sh
+          if ! uci -q show firewall | grep -Fq "name='Allow-WAN-HTTP-LuCI'"; then
+            uci add firewall rule
+            uci set firewall.@rule[-1].name='Allow-WAN-HTTP-LuCI'
+            uci set firewall.@rule[-1].src='wan'
+            uci set firewall.@rule[-1].proto='tcp'
+            uci set firewall.@rule[-1].dest_port='80'
+            uci set firewall.@rule[-1].target='ACCEPT'
+            uci commit firewall
+          fi
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+          grep -Fq "name='Allow-WAN-HTTP-LuCI'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+          grep -Fq "src='wan'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+          grep -Fq "dest_port='80'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
