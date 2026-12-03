@@ -354,7 +354,7 @@ jobs:
           # 通过 Passwall TCP SOCKS 端口请求 ipwho.is，避免把节点域名解析 IP 当成出口 IP。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
           mkdir -p package/base-files/files/www/luci-static/passwall/flags
-          cp /tmp/flag-icons/flags/1x1/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
           mkdir -p package/base-files/files/usr/share/licenses/flag-icons
           cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
           test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
@@ -436,14 +436,14 @@ jobs:
               color: #111; font-weight: 900; white-space: nowrap; overflow-wrap: normal;
           }
           #passwall-outboard-status .passwall-outboard-flag {
-              display: block; flex: 0 0 auto; width: 1.8rem; height: 1.8rem; object-fit: cover;
+              display: block; flex: 0 0 auto; width: 2rem; height: 1.5rem; object-fit: cover;
               margin: 0; border: 1px solid rgba(0,0,0,.16);
-              border-radius: 0; box-shadow: 0 1px 4px rgba(0,0,0,.18);
+              border-radius: 2px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
           }
           @media (max-width: 600px) {
               #passwall-outboard-status { bottom: .35rem; padding: .4rem .65rem; }
               #passwall-outboard-status .value { gap: .5rem; font-size: .9rem; }
-              #passwall-outboard-status .passwall-outboard-flag { width: 1.7rem; height: 1.7rem; }
+              #passwall-outboard-status .passwall-outboard-flag { width: 1.8rem; height: 1.35rem; }
           }
           </style>
           <div id="passwall-outboard-status" aria-live="polite">
@@ -487,8 +487,7 @@ jobs:
               (footer.read_text(), "XHR.poll(10"),
               (footer.read_text(), "left: 50%"),
               (footer.read_text(), "display: flex; align-items: center; justify-content: center; gap: .65rem;"),
-              (footer.read_text(), "width: 1.8rem; height: 1.8rem"),
-              (footer.read_text(), "border-radius: 0;"),
+              (footer.read_text(), "width: 2rem; height: 1.5rem"),
               (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
           ]
           if not all(needle in body for body, needle in checks):
