@@ -599,12 +599,12 @@ jobs:
           set -euo pipefail
           STATUS_DIR="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include"
           test -d "$STATUS_DIR" || { echo "::error::未找到 LuCI 状态概览 include 目录"; exit 1; }
-          cat > "$STATUS_DIR/99_project_info.js" <<'EOF'
+          cat > "$STATUS_DIR/00_project_info.js" <<'EOF'
           'use strict';
           'require baseclass';
 
           return baseclass.extend({
-            title: _('项目与作者'),
+            title: _('个人开发主页'),
 
             render: function() {
               var profile = 'https://github.com/mengxianbo';
@@ -633,9 +633,9 @@ jobs:
             }
           });
           EOF
-          test -s "$STATUS_DIR/99_project_info.js"
-          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/99_project_info.js"
-          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/99_project_info.js"
+          test -s "$STATUS_DIR/00_project_info.js"
+          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/00_project_info.js"
+          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/00_project_info.js"
           echo "LuCI 状态概览 GitHub profile/project links integrated"
 
       - name: 生成 x86_64 配置
