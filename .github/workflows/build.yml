@@ -745,39 +745,30 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # 默认允许通过 HTTP 访问 LuCI；保留 HTTPS 服务，但禁止 uhttpd 强制跳转。
-          # 这样 WAN 口设备访问 http://路由器WAN地址/ 时不会被重定向到 HTTPS。
-          cat > package/base-files/files/etc/uci-defaults/97-disable-uhttpd-https-redirect <<'EOF'
+          # LuCI 使用 Nginx：内网 HTTP 80 直连，保留 HTTPS 443 和原证书。
+          # 删除 HTTP -> HTTPS 的 302 专用 server，不修改任何 WAN 防火墙规则。
+          # 不启用/安装 uhttpd；只修改固件已有的 Nginx UCI 配置。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          rm -f package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+          rm -f package/base-files/files/etc/uci-defaults/97-disable-uhttpd-https-redirect
+          cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
-          uci -q set uhttpd.main.redirect_https='0'
-          if ! uci -q get uhttpd.main.listen_http >/dev/null; then
-            uci add_list uhttpd.main.listen_http='0.0.0.0:80'
-          fi
-          uci -q commit uhttpd
-          exit 0
-          EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/97-disable-uhttpd-https-redirect
+          [ -x /usr/sbin/nginx ] || exit 0
+          uci -q get nginx._lan >/dev/null 2>&1 || exit 0
 
-          # 默认允许 WAN 区域通过 HTTP 访问 LuCI：放行 TCP 80 入站。
-          # 不限制 family，让规则同时适用于 WAN 区域内的 IPv4 / IPv6 流量。
-          # 仅开放 HTTP 管理端口；不开放 SSH、HTTPS 或其他管理端口。
-          cat > package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci <<'EOF'
-          #!/bin/sh
-          if ! uci -q show firewall | grep -Fq "name='Allow-WAN-HTTP-LuCI'"; then
-            uci add firewall rule
-            uci set firewall.@rule[-1].name='Allow-WAN-HTTP-LuCI'
-            uci set firewall.@rule[-1].src='wan'
-            uci set firewall.@rule[-1].proto='tcp'
-            uci set firewall.@rule[-1].dest_port='80'
-            uci set firewall.@rule[-1].target='ACCEPT'
-            uci commit firewall
-          fi
+          uci -q delete nginx._redirect2ssl
+          uci -q del_list nginx._lan.listen='80 default_server' 2>/dev/null || true
+          uci -q del_list nginx._lan.listen='[::]:80 default_server' 2>/dev/null || true
+          uci add_list nginx._lan.listen='80 default_server'
+          uci add_list nginx._lan.listen='[::]:80 default_server'
+          uci -q commit nginx
           exit 0
           EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
-          grep -Fq "name='Allow-WAN-HTTP-LuCI'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
-          grep -Fq "src='wan'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
-          grep -Fq "dest_port='80'" package/base-files/files/etc/uci-defaults/96-allow-wan-http-luci
+          chmod 0755 package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+          grep -Fq "uci -q delete nginx._redirect2ssl" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+          grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+          grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+          ! grep -Rqs "Allow-WAN-HTTP-LuCI" package/base-files/files/etc/uci-defaults
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -867,6 +858,15 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/.cache/openwrt-dl"
           rsync -a dl/ "$GITHUB_WORKSPACE/.cache/openwrt-dl/"
 
+      - name: 恢复 Node.js host-compile 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/build_dir/host/node-*
+          key: openwrt-node-host-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('openwrt/feeds/packages/lang/node/Makefile') }}-${{ hashFiles('openwrt/.config') }}
+          restore-keys: |
+            openwrt-node-host-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-
+
       - name: 编译固件和软件包
         run: |
           set -euxo pipefail
@@ -880,7 +880,21 @@ jobs:
           export PATH="/usr/lib/ccache:$PATH"
           export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
           export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
-          make -j"$(nproc)"
+          # 按 Runner 可用内存限制并行度：大型 C/C++/Node 编译避免同时挤爆内存。
+          CPU_COUNT="$(nproc)"
+          MEM_KB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
+          if [ -z "$MEM_KB" ]; then MEM_KB=8000000; fi
+          if [ "$MEM_KB" -lt 8000000 ]; then
+            JOBS=2
+          elif [ "$MEM_KB" -lt 12000000 ]; then
+            JOBS=3
+          else
+            JOBS=4
+          fi
+          [ "$JOBS" -le "$CPU_COUNT" ] || JOBS="$CPU_COUNT"
+          [ "$JOBS" -ge 1 ] || JOBS=1
+          echo "Runner CPU: $CPU_COUNT; MemAvailable: ${MEM_KB}KB; make jobs: $JOBS"
+          make -j"$JOBS"
           ccache --show-stats || true
           echo "编译结束磁盘空间："
           df -h /
