@@ -45,6 +45,34 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
+      - name: 清理 Runner 不必要的预装软件与缓存
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "磁盘清理前："
+          df -h /
+          sudo rm -rf /usr/local/lib/android/sdk /opt/hostedtoolcache/CodeQL \
+            /usr/share/dotnet /opt/az /usr/local/share/boost /opt/ghc \
+            /usr/local/.ghcup /usr/share/swift
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker system prune -af --volumes || true
+          fi
+          echo "磁盘清理后："
+          df -h /
+
+      - name: 恢复 OpenWrt 下载与 ccache 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            ~/.ccache
+          key: openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config') }}-${{ github.sha }}
+          restore-keys: |
+            openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-${{ hashFiles('config/seed.config') }}-
+            openwrt-${{ runner.os }}-${{ env.OPENWRT_VERSION }}-
+
       - name: 安装编译依赖
         run: |
           sudo apt-get update
@@ -55,6 +83,15 @@ jobs:
             file wget curl ccache xsltproc libelf-dev device-tree-compiler \
             ecj fastjar java-propose-classpath
           sudo timedatectl set-timezone UTC
+
+      - name: 配置 ccache
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/.ccache"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
 
       - name: 安装 Go 构建环境
         uses: actions/setup-go@v5
@@ -643,6 +680,7 @@ jobs:
           set -euxo pipefail
           cd openwrt
           cp ../config/seed.config .config
+          echo 'CONFIG_CCACHE=y' >> .config
 
           # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
           # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
@@ -808,7 +846,16 @@ jobs:
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
           fi
-          make -j$(nproc) || make -j1 V=s
+          echo "编译前磁盘空间："
+          df -h /
+          df -h .
+          export PATH="/usr/lib/ccache:$PATH"
+          export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
+          export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
+          make -j"$(nproc)"
+          ccache --show-stats || true
+          echo "编译结束磁盘空间："
+          df -h /
 
       - name: 整理固件与校验文件
         run: |
@@ -828,6 +875,11 @@ jobs:
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          test -n "$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)" || {
+            echo "::error::未生成 LXC openwrt.rootfs.tar.gz，停止发布"
+            exit 1
+          }
+          echo "IMG 与 LXC rootfs 两类产物均已找到"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
