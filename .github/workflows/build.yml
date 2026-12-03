@@ -349,6 +349,150 @@ jobs:
           PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
+          
+          # Passwall 实际出口 IP 状态：固定显示在 Argon 全局页面底部正中，国旗加大。
+          # 通过 Passwall TCP SOCKS 端口请求 ipwho.is，避免把节点域名解析 IP 当成出口 IP。
+          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
+          mkdir -p package/base-files/files/www/luci-static/passwall/flags
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
+          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
+          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("package/passwall-luci/luci-app-passwall/luasrc")
+          controller = root / "controller/passwall.lua"
+          if not controller.is_file():
+              raise SystemExit("Passwall controller not found")
+          src = controller.read_text()
+          route = 'entry({"admin", "services", appname, "index_status"}, call("index_status")).leaf = true'
+          if src.count(route) != 1:
+              raise SystemExit("Passwall index_status route anchor mismatch")
+          if 'call("outboard_ip")' not in src:
+              src = src.replace(route, route + '\n\tentry({"admin", "services", appname, "ip"}, call("outboard_ip")).leaf = true', 1)
+
+          fn_anchor = "function set_node()"
+          if src.count(fn_anchor) != 1:
+              raise SystemExit("Passwall set_node function anchor mismatch")
+          function = '''function outboard_ip()
+              local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
+              local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
+
+              if port and port >= 1 and port <= 65535 then
+                  local cmd = string.format(
+                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 8 --proxy socks5h://127.0.0.1:%d https://ipwho.is/ 2>/dev/null",
+                      port
+                  )
+                  local raw = luci.sys.exec(cmd)
+                  local data = require("luci.jsonc").parse(raw or "")
+                  if type(data) == "table" and data.success == true
+                      and type(data.ip) == "string" and data.ip ~= "" then
+                      result.outboard = data.ip
+                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
+                      local country_zh = {
+                          US="美国", GB="英国", DE="德国", JP="日本", SG="新加坡",
+                          HK="中国香港", TW="中国台湾", CN="中国", CA="加拿大", AU="澳大利亚",
+                          FR="法国", NL="荷兰", RU="俄罗斯", KR="韩国", CH="瑞士",
+                          SE="瑞典", FI="芬兰", IT="意大利", ES="西班牙", IE="爱尔兰",
+                          PL="波兰", TR="土耳其", IN="印度", BR="巴西", ID="印度尼西亚",
+                          TH="泰国", VN="越南", MY="马来西亚", PH="菲律宾", AE="阿联酋",
+                          ZA="南非", NO="挪威", DK="丹麦", BE="比利时", AT="奥地利",
+                          PT="葡萄牙", MX="墨西哥", AR="阿根廷", NZ="新西兰"
+                      }
+                      result.outboardip.country = country_zh[code] or "其他国家/地区"
+                      result.outboardip.flag = code:lower()
+                  end
+              end
+              http.prepare_content("application/json")
+              http.write_json(result)
+          end
+
+          '''
+          src = src.replace(fn_anchor, function + fn_anchor, 1)
+          controller.write_text(src)
+
+          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
+          if not footer.is_file():
+              raise SystemExit("Argon footer template not found")
+          template = footer.read_text()
+          marker = "</body>"
+          if template.count(marker) != 1:
+              raise SystemExit("Argon footer closing body anchor mismatch")
+          widget = """
+          <style>
+          #passwall-outboard-status {
+              position: fixed; left: 50%; bottom: .65rem; transform: translateX(-50%);
+              z-index: 9999; min-width: 15rem; max-width: calc(100vw - 2rem);
+              padding: .55rem 1.1rem .65rem; border-radius: .7rem;
+              background: rgba(255,255,255,.97); color: #111;
+              box-shadow: 0 2px 22px rgba(0,0,0,.22);
+              font: 800 1rem/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
+              text-align: center; pointer-events: none;
+          }
+          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; }
+          #passwall-outboard-status .value { display: block; color: #111; font-weight: 900; overflow-wrap: anywhere; }
+          #passwall-outboard-status .passwall-outboard-flag {
+              display: block; width: 3.6rem; height: 2.4rem; object-fit: cover;
+              margin: .2rem auto .25rem; border: 1px solid rgba(0,0,0,.16);
+              border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
+          }
+          @media (max-width: 600px) {
+              #passwall-outboard-status { bottom: .35rem; min-width: 12rem; padding: .4rem .75rem; }
+              #passwall-outboard-status .passwall-outboard-flag { width: 3.2rem; height: 2.13rem; }
+          }
+          </style>
+          <div id="passwall-outboard-status" aria-live="polite">
+              <div class="label">Passwall 当前出口</div>
+              <span class="value" id="passwall-outboard-ip">正在检测…</span>
+          </div>
+          <script>
+          (function() {
+              var target = document.getElementById('passwall-outboard-ip');
+              if (!target || typeof XHR === 'undefined') return;
+              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
+                  if (!target) return;
+                  target.textContent = '';
+                  if (data && data.outboard) {
+                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
+                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      if (/^[a-z]{2}$/.test(code)) {
+                          var flag = document.createElement('img');
+                          flag.className = 'passwall-outboard-flag';
+                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
+                          flag.alt = code.toUpperCase();
+                          flag.title = country;
+                          flag.onerror = function() { this.style.display = 'none'; };
+                          target.appendChild(flag);
+                      }
+                      target.appendChild(document.createTextNode(data.outboard + ' · ' + country));
+                  } else {
+                      target.textContent = '代理未连接 / 出口检测失败';
+                  }
+              });
+          })();
+          </script>
+          """
+          if 'id="passwall-outboard-status"' not in template:
+              template = template.replace(marker, widget + "\n" + marker, 1)
+              footer.write_text(template)
+
+          checks = [
+              (controller.read_text(), 'call("outboard_ip")'),
+              (controller.read_text(), "socks5h://127.0.0.1:%d"),
+              (footer.read_text(), 'id="passwall-outboard-status"'),
+              (footer.read_text(), "XHR.poll(10"),
+              (footer.read_text(), "left: 50%"),
+              (footer.read_text(), "width: 3.6rem"),
+              (footer.read_text(), "Passwall 当前出口"),
+              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
+          ]
+          if not all(needle in body for body, needle in checks):
+              raise SystemExit("Passwall centered egress widget self-check failed")
+          print("Passwall egress widget verified: bottom-center, large flag, 10-second polling")
+          PY
+
 
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
