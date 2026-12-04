@@ -669,8 +669,14 @@ jobs:
           uci set firewall.wan_to_lan.src='wan'
           uci set firewall.wan_to_lan.dest='lan'
 
+          # WAN 入站/出站及转发均允许：包括访问路由器本机的 WAN input。
+          # 这会开放 WAN 侧所有本机服务，用户明确要求入站全部允许。
+          uci set firewall.wan.input='ACCEPT'
+          uci set firewall.wan.output='ACCEPT'
+          uci set firewall.wan.forward='ACCEPT'
+
           uci commit firewall
-          logger -t firewall "LAN-WAN bidirectional forwarding enabled for all hosts, ports and protocols"
+          logger -t firewall "WAN input/output/forward ACCEPT; LAN-WAN all ports and protocols enabled"
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
@@ -678,6 +684,9 @@ jobs:
           grep -Fq "uci set firewall.lan_to_wan.dest='wan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
           grep -Fq "uci set firewall.wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
           grep -Fq "uci set firewall.wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq "uci set firewall.wan.input='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq "uci set firewall.wan.output='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq "uci set firewall.wan.forward='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
 
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
@@ -891,7 +900,7 @@ jobs:
           Lucky LuCI source commit: $LUCKY_LUCI_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
-          LAN-to-WAN and WAN-to-LAN: all LAN hosts, all ports and protocols; router-local WAN access remains governed by normal firewall input policy
+          WAN input/output/forward policies: ACCEPT; LAN-to-WAN and WAN-to-LAN forwarding: all hosts, ports and protocols
           LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
@@ -928,7 +937,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - LAN <-> WAN：整个 LAN 网段所有设备双向放行，所有端口和协议（TCP/UDP/ICMP 等）
+            - WAN 入站/出站/转发策略：全部 ACCEPT；LAN <-> WAN 双向所有设备、所有端口和协议放行（包含 WAN 访问路由器本机服务）
             - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：AdGuardHome、Apple AirPlay 2、DDNS-GO
