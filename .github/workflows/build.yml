@@ -692,7 +692,7 @@ jobs:
           grep -Fq "uci set firewall.lan_to_wan.dest='wan'" package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
           grep -Fq 'uci -q delete firewall.wan_to_lan' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
 
-# LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
+          # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
