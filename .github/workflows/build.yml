@@ -6,7 +6,7 @@ on:
       openwrt_version:
         description: OpenWrt 源码版本
         required: true
-        default: v24.10.3
+        default: v25.12.6
       clean_build:
         description: 清理编译缓存
         type: boolean
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v24.10.3' }}
+      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
       ROOTFS_PARTSIZE: "512"
 
     steps:
@@ -716,6 +716,33 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
+          # WAN -> LAN 全端口放行：不限制来源端口、目标端口或 TCP/UDP 协议，允许 WAN 区域访问整个 LAN 区域。
+          # 不开放路由器自身 WAN input；不做 DNAT。公网访问仍要求上级网络具备到 LAN 子网的路由。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/95-wan-to-lan-all-ports <<'EOF'
+          #!/bin/sh
+          set -eu
+
+          if ! uci show firewall | grep -Fq ".name='wan'"; then
+              logger -t firewall "WAN-to-LAN forwarding skipped: WAN zone not found"
+              exit 0
+          fi
+          if ! uci show firewall | grep -Fq ".name='lan'"; then
+              logger -t firewall "WAN-to-LAN forwarding skipped: LAN zone not found"
+              exit 0
+          fi
+
+          uci -q get firewall.wan_to_lan >/dev/null 2>&1 || uci set firewall.wan_to_lan='forwarding'
+          uci set firewall.wan_to_lan.src='wan'
+          uci set firewall.wan_to_lan.dest='lan'
+          uci commit firewall
+          logger -t firewall "WAN-to-LAN forwarding enabled for all LAN hosts, ports and protocols"
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/95-wan-to-lan-all-ports
+          grep -Fq "uci set firewall.wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/95-wan-to-lan-all-ports
+          grep -Fq "uci set firewall.wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/95-wan-to-lan-all-ports
+
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -798,7 +825,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -869,12 +896,12 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' -o -name '*turboacc*.ipk' \
-            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
-            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
-            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
-            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
-            -o -name '*wechatpush*.ipk' \) \
+            \( -name '*passwall*.apk' -o -name '*adguardhome*.apk' -o -name '*turboacc*.apk' \
+            -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
+            -o -name '*watchcat*.apk' -o -name '*airplay2*.apk' \
+            -o -name '*shairport-sync*.apk' -o -name '*warp-masque*.apk' \
+            -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
+            -o -name '*wechatpush*.apk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
@@ -883,12 +910,13 @@ jobs:
           test -n "$ROOTFS_ARCHIVE" || { echo "::error::未生成 LXC rootfs tar.gz"; exit 1; }
           cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/96-nginx-allow-all-wan-admin'
-          echo "LXC rootfs archive verified: openwrt.rootfs.tar.gz"
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-wan-to-lan-all-ports'
+          echo "LXC rootfs archive verified: openwrt.rootfs.tar.gz (WAN-to-LAN all ports)"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -908,6 +936,7 @@ jobs:
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           LuCI access: Nginx allows all IPv4 sources (0.0.0.0/0); WAN firewall allows TCP 80/443 from all IPv4 sources (public exposure risk)
+          WAN-to-LAN: all hosts, all ports and TCP/UDP protocols; upstream routing to LAN subnet required; WAN router-input policy unchanged
           LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
@@ -942,6 +971,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
+            - WAN -> LAN：整个 LAN 网段所有设备、所有端口和 TCP/UDP 协议均放行（需上级网络具备到 LAN 子网的路由）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
