@@ -42,8 +42,34 @@ jobs:
       ROOTFS_PARTSIZE: "512"
 
     steps:
-      - name: 检出仓库
-        uses: actions/checkout@v4
+      - name: 释放 GitHub Runner 磁盘空间
+        run: |
+          set -euxo pipefail
+          echo "磁盘清理前："
+          df -h /
+          # Ubuntu Hosted Runner 预装的 Android/.NET/GHC/Swift 等工具链
+          # 与 OpenWrt x86_64 固件编译无关，会挤占内核和大型 Go/Rust 包的构建空间。
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/powershell \
+            /usr/share/swift \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune -af || true
+            sudo docker builder prune -af || true
+          fi
+          echo "磁盘清理后："
+          df -h /
+          AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [ "$AVAILABLE_KB" -lt $((12 * 1024 * 1024)) ]; then
+            echo "::error::清理后根分区可用空间不足 12 GiB，停止构建以避免中途 No space left on device"
+            exit 1
+          fi
 
       - name: 安装编译依赖
         run: |
@@ -895,6 +921,13 @@ jobs:
       - name: 编译固件和软件包
         run: |
           set -euxo pipefail
+          echo "编译开始前磁盘空间："
+          df -h /
+          AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [ "$AVAILABLE_KB" -lt $((12 * 1024 * 1024)) ]; then
+            echo "::error::编译前可用磁盘空间不足 12 GiB"
+            exit 1
+          fi
           cd openwrt
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
