@@ -748,12 +748,21 @@ jobs:
           uci set dhcp.@dnsmasq[0].boguspriv='1'
           uci set dhcp.@dnsmasq[0].rebind_protection='1'
 
-          # 清除此前写入的失效 MosDNS 转发目标，但不删除其他用户自定义上游 DNS。
-          uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5335' 2>/dev/null || true
+          # 清除此前写入的失效本机 MosDNS 转发目标（IPv4/IPv6），
+          # 保留其他非本机自定义上游 DNS，避免 DNS 查询再次陷入本机回环。
+          for stale in '127.0.0.1#5335' '::1#5335' '[::1]#5335'; do
+              uci -q del_list dhcp.@dnsmasq[0].server="$stale" 2>/dev/null || true
+          done
+
+          # 使用 netifd 根据 WAN/DHCP 自动生成的上游 DNS 文件。
+          # 不设置固定 server，不将 dnsmasq 指向未确认运行的 MosDNS 端口。
+          uci set dhcp.@dnsmasq[0].noresolv='0'
+          uci set dhcp.@dnsmasq[0].resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'
+          uci set dhcp.@dnsmasq[0].cachesize='1000'
 
           uci commit dhcp
           [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enable
-          logger -t dns-fix 'dnsmasq enabled on :53; using system resolv.conf.auto and preserving custom upstream servers'
+          logger -t dns-fix 'dnsmasq-full enabled on :53; system upstream resolv.conf.auto enabled; stale localhost MosDNS:5335 entries removed'
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
