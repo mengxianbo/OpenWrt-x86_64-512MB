@@ -742,6 +742,40 @@ jobs:
           grep -Fq 'allow 0.0.0.0/0;' package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin
           grep -Fq "uci set firewall.allow_wan_web.dest_port='80 443'" package/base-files/files/etc/uci-defaults/96-nginx-allow-all-wan-admin
 
+          # 修复 dnsmasq-full 与 MosDNS 联动：LAN DNS :53 -> MosDNS 127.0.0.1:5335。
+          # 显式启用两个服务，避免只安装软件包却没有 dnsmasq 进程/53 监听。
+          cat > package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns <<'EOF'
+          #!/bin/sh
+          set -eu
+          uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || uci add dhcp dnsmasq >/dev/null
+          uci set dhcp.@dnsmasq[0].port='53'
+          uci set dhcp.@dnsmasq[0].noresolv='1'
+          uci set dhcp.@dnsmasq[0].resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'
+          uci set dhcp.@dnsmasq[0].domainneeded='1'
+          uci set dhcp.@dnsmasq[0].boguspriv='1'
+          uci set dhcp.@dnsmasq[0].rebind_protection='1'
+          uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+          uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'
+          uci commit dhcp
+          uci -q get mosdns.config >/dev/null 2>&1 || uci set mosdns.config='mosdns'
+          uci set mosdns.config.enabled='1'
+          uci set mosdns.config.configfile='/var/etc/mosdns.json'
+          uci set mosdns.config.listen_address='0.0.0.0'
+          uci set mosdns.config.listen_port='5335'
+          uci set mosdns.config.redirect='0'
+          uci set mosdns.config.local_dns_redirect='0'
+          uci commit mosdns
+          [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enable
+          [ -x /etc/init.d/mosdns ] && /etc/init.d/mosdns enable
+          logger -t dns-fix 'dnsmasq :53 -> MosDNS 127.0.0.1:5335; both services enabled'
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+          sh -n package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+          grep -Fq "uci set dhcp.@dnsmasq[0].noresolv='1'" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+          grep -Fq "127.0.0.1#5335" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+          grep -Fq "uci set mosdns.config.enabled='1'" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
@@ -776,7 +810,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns mosdns dnsmasq-full luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -869,6 +903,7 @@ jobs:
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/94-wan-allow-all-router-services'
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-wan-to-lan-all-ports'
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/96-nginx-allow-all-wan-admin'
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/93-dnsmasq-mosdns'
           echo "LXC rootfs archive verified: WAN-to-router all services + WAN-to-LAN all ports"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
@@ -881,6 +916,16 @@ jobs:
             fi
             echo "最终固件已包含：$pkg"
           done
+          for pkg in dnsmasq-full mosdns; do
+            grep -Eq "^$pkg[[:space:]]" "$MANIFEST" || { echo "::error::最终固件缺少 DNS 组件：$pkg"; exit 1; }
+          done
+          for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl; do
+            if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::已要求移除的软件包仍进入固件：$pkg"
+              exit 1
+            fi
+          done
+          echo "移除项检查通过：AdGuardHome、Apple AirPlay 2 及相关组件均未进入固件"
           grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
@@ -900,6 +945,8 @@ jobs:
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          DNS: dnsmasq-full :53 -> MosDNS 127.0.0.1:5335 (both services enabled)
+          Removed: AdGuardHome, Apple AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
