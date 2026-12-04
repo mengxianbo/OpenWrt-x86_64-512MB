@@ -645,48 +645,52 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # LAN <-> WAN 双向全端口转发：整个 LAN 区域与 WAN 区域双向互通，不限制 TCP/UDP/ICMP 等协议和端口。
-          # 仅配置区域间 forwarding，不开放路由器自身 WAN input，也不自动创建公网 DNAT/上级路由。
+          # 安全策略：LAN 本机访问/出站全部允许；LAN -> WAN 全端口全协议；
+          # WAN 可出站，但公网主动连接路由器或 LAN 默认拒绝；已建立连接回包由 conntrack 自动放行。
+          # 不重建 zone，不改 network/masq，不删除 OpenWrt 默认 DHCP/ICMP 等基础规则。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports <<'EOF'
           #!/bin/sh
           set -eu
 
-          if ! uci show firewall | grep -Fq ".name='wan'"; then
-              logger -t firewall "LAN-WAN forwarding skipped: WAN zone not found"
-              exit 0
+          LAN_ZONE=''
+          WAN_ZONE=''
+          for section in $(uci show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+              zone_name="$(uci -q get "firewall.${section}.name" 2>/dev/null || true)"
+              case "$zone_name" in
+                  lan) LAN_ZONE="$section" ;;
+                  wan) WAN_ZONE="$section" ;;
+              esac
+          done
+
+          if [ -z "$LAN_ZONE" ] || [ -z "$WAN_ZONE" ]; then
+              logger -t firewall "安全策略未应用：无法准确定位 LAN/WAN zone"
+              exit 1
           fi
-          if ! uci show firewall | grep -Fq ".name='lan'"; then
-              logger -t firewall "LAN-WAN forwarding skipped: LAN zone not found"
-              exit 0
-          fi
+
+          uci set "firewall.${LAN_ZONE}.input=ACCEPT"
+          uci set "firewall.${LAN_ZONE}.output=ACCEPT"
+          uci set "firewall.${LAN_ZONE}.forward=ACCEPT"
+          uci set "firewall.${WAN_ZONE}.input=REJECT"
+          uci set "firewall.${WAN_ZONE}.output=ACCEPT"
+          uci set "firewall.${WAN_ZONE}.forward=REJECT"
 
           uci -q get firewall.lan_to_wan >/dev/null 2>&1 || uci set firewall.lan_to_wan='forwarding'
           uci set firewall.lan_to_wan.src='lan'
           uci set firewall.lan_to_wan.dest='wan'
-
-          uci -q get firewall.wan_to_lan >/dev/null 2>&1 || uci set firewall.wan_to_lan='forwarding'
-          uci set firewall.wan_to_lan.src='wan'
-          uci set firewall.wan_to_lan.dest='lan'
-
-          # WAN 入站/出站及转发均允许：包括访问路由器本机的 WAN input。
-          # 这会开放 WAN 侧所有本机服务，用户明确要求入站全部允许。
-          uci set firewall.wan.input='ACCEPT'
-          uci set firewall.wan.output='ACCEPT'
-          uci set firewall.wan.forward='ACCEPT'
+          uci -q delete firewall.wan_to_lan 2>/dev/null || true
 
           uci commit firewall
-          logger -t firewall "WAN input/output/forward ACCEPT; LAN-WAN all ports and protocols enabled"
+          logger -t firewall "LAN ACCEPT; WAN input REJECT/output ACCEPT/forward REJECT; LAN-to-WAN forwarding enabled"
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.lan_to_wan.src='lan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          sh -n package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq 'firewall.${WAN_ZONE}.input=REJECT' package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq 'firewall.${WAN_ZONE}.output=ACCEPT' package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq 'firewall.${WAN_ZONE}.forward=REJECT' package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
           grep -Fq "uci set firewall.lan_to_wan.dest='wan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.wan.input='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.wan.output='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
-          grep -Fq "uci set firewall.wan.forward='ACCEPT'" package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
+          grep -Fq 'uci -q delete firewall.wan_to_lan' package/base-files/files/etc/uci-defaults/95-lan-wan-bidirectional-all-ports
 
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
@@ -867,7 +871,7 @@ jobs:
           cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-lan-wan-bidirectional-all-ports'
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/93-dnsmasq-system-upstream'
-          echo "LXC rootfs archive verified: LAN-to-WAN and WAN-to-LAN bidirectional all ports and protocols"
+          echo "LXC rootfs archive verified: LAN-to-WAN allowed; unsolicited WAN inbound blocked; stateful return traffic preserved"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
@@ -900,7 +904,7 @@ jobs:
           Lucky LuCI source commit: $LUCKY_LUCI_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
-          WAN input/output/forward policies: ACCEPT; LAN-to-WAN and WAN-to-LAN forwarding: all hosts, ports and protocols
+          WAN: input REJECT, output ACCEPT, forward REJECT; LAN: input/output/forward ACCEPT; LAN-to-WAN all ports/protocols; stateful return traffic allowed
           LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
@@ -937,7 +941,7 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - WAN 入站/出站/转发策略：全部 ACCEPT；LAN <-> WAN 双向所有设备、所有端口和协议放行（包含 WAN 访问路由器本机服务）
+            - WAN 入站默认拒绝、路由器出站允许、WAN 主动转发默认拒绝；LAN 本机访问/出站/转发允许；LAN -> WAN 全端口全协议放行，已建立连接回包自动允许
             - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：AdGuardHome、Apple AirPlay 2、DDNS-GO
