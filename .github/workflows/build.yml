@@ -800,6 +800,13 @@ jobs:
 
           cp .config ../config/build.config
 
+      - name: 应用并核验 WAN、DNS 与 HTTP 修复
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../scripts/apply-network-fixes.sh
+
       - name: 核验 Passwall 版本与源码提交
         run: |
           set -euxo pipefail
@@ -854,6 +861,12 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
+          grep -Eq '^dnsmasq-full[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 dnsmasq-full"; exit 1; }
+          if grep -Eq '^dnsmasq[[:space:]]' "$MANIFEST"; then
+            echo "::error::最终固件同时包含冲突的 dnsmasq 变体"
+            exit 1
+          fi
+          echo "最终固件 DNS 服务核验通过：仅包含 dnsmasq-full"
           for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
