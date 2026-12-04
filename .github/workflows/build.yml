@@ -42,6 +42,9 @@ jobs:
       ROOTFS_PARTSIZE: "512"
 
     steps:
+      - name: 检出当前仓库配置与修复脚本
+        uses: actions/checkout@v4
+
       - name: 释放 GitHub Runner 磁盘空间
         run: |
           set -euxo pipefail
