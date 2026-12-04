@@ -700,39 +700,37 @@ jobs:
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
 
-          # 修复 dnsmasq-full 与 MosDNS 联动：LAN DNS :53 -> MosDNS 127.0.0.1:5335。
-          # 显式启用两个服务，避免只安装软件包却没有 dnsmasq 进程/53 监听。
-          cat > package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns <<'EOF'
+          # 修复 dnsmasq：标准监听 53，读取网络服务自动生成的上游 DNS。
+          # 不把 DNS 强制转发到未经确认运行的 MosDNS 5335；保留用户自定义 server 上游。
+          cat > package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream <<'EOF'
           #!/bin/sh
           set -eu
+
           uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || uci add dhcp dnsmasq >/dev/null
           uci set dhcp.@dnsmasq[0].port='53'
-          uci set dhcp.@dnsmasq[0].noresolv='1'
+          uci set dhcp.@dnsmasq[0].noresolv='0'
           uci set dhcp.@dnsmasq[0].resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'
           uci set dhcp.@dnsmasq[0].domainneeded='1'
           uci set dhcp.@dnsmasq[0].boguspriv='1'
           uci set dhcp.@dnsmasq[0].rebind_protection='1'
-          uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
-          uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'
+
+          # 清除此前写入的失效 MosDNS 转发目标，但不删除其他用户自定义上游 DNS。
+          uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5335' 2>/dev/null || true
+
           uci commit dhcp
-          uci -q get mosdns.config >/dev/null 2>&1 || uci set mosdns.config='mosdns'
-          uci set mosdns.config.enabled='1'
-          uci set mosdns.config.configfile='/var/etc/mosdns.json'
-          uci set mosdns.config.listen_address='0.0.0.0'
-          uci set mosdns.config.listen_port='5335'
-          uci set mosdns.config.redirect='0'
-          uci set mosdns.config.local_dns_redirect='0'
-          uci commit mosdns
           [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enable
-          [ -x /etc/init.d/mosdns ] && /etc/init.d/mosdns enable
-          logger -t dns-fix 'dnsmasq :53 -> MosDNS 127.0.0.1:5335; both services enabled'
+          logger -t dns-fix 'dnsmasq enabled on :53; using system resolv.conf.auto and preserving custom upstream servers'
           exit 0
           EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
-          sh -n package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
-          grep -Fq "uci set dhcp.@dnsmasq[0].noresolv='1'" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
-          grep -Fq "127.0.0.1#5335" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
-          grep -Fq "uci set mosdns.config.enabled='1'" package/base-files/files/etc/uci-defaults/93-dnsmasq-mosdns
+          chmod 0755 package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
+          sh -n package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
+          grep -Fq "uci set dhcp.@dnsmasq[0].port='53'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
+          grep -Fq "uci set dhcp.@dnsmasq[0].noresolv='0'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
+          grep -Fq "/tmp/resolv.conf.d/resolv.conf.auto" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
+          ! grep -Fq "127.0.0.1#5335" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream || {
+            echo "::error::dnsmasq 修复脚本不应强制使用 MosDNS 5335"
+            exit 1
+          }
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -859,7 +857,7 @@ jobs:
           test -n "$ROOTFS_ARCHIVE" || { echo "::error::未生成 LXC rootfs tar.gz"; exit 1; }
           cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-lan-wan-bidirectional-all-ports'
-          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/93-dnsmasq-mosdns'
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/93-dnsmasq-system-upstream'
           echo "LXC rootfs archive verified: LAN-to-WAN and WAN-to-LAN bidirectional all ports and protocols"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
@@ -900,7 +898,7 @@ jobs:
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
-          DNS: dnsmasq-full :53 -> MosDNS 127.0.0.1:5335 (both services enabled)
+          DNS: dnsmasq-full listens on :53; uses /tmp/resolv.conf.d/resolv.conf.auto; custom upstream servers preserved; no forced MosDNS :5335
           Removed: AdGuardHome, Apple AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
