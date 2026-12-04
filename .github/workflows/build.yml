@@ -760,6 +760,28 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
+          # WAN -> 路由器本机服务全部放行：允许 WAN 区域访问路由器本机所有端口和协议。
+          # 这是用户明确要求的全放行策略，会将 LuCI、SSH、DNS 等本机监听服务暴露到 WAN。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/94-wan-allow-all-router-services <<'EOF'
+          #!/bin/sh
+          set -eu
+
+          uci -q delete firewall.allow_wan_router_services 2>/dev/null || true
+          uci set firewall.allow_wan_router_services=rule
+          uci set firewall.allow_wan_router_services.name='Allow-WAN-to-Router-All-Services'
+          uci set firewall.allow_wan_router_services.src='wan'
+          uci set firewall.allow_wan_router_services.proto='all'
+          uci set firewall.allow_wan_router_services.target='ACCEPT'
+          uci commit firewall
+          logger -t firewall "WAN access to all router-local services enabled"
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/94-wan-allow-all-router-services
+          grep -Fq "uci set firewall.allow_wan_router_services.src='wan'" package/base-files/files/etc/uci-defaults/94-wan-allow-all-router-services
+          grep -Fq "uci set firewall.allow_wan_router_services.proto='all'" package/base-files/files/etc/uci-defaults/94-wan-allow-all-router-services
+          grep -Fq "uci set firewall.allow_wan_router_services.target='ACCEPT'" package/base-files/files/etc/uci-defaults/94-wan-allow-all-router-services
+
           # WAN -> LAN 全端口放行：不限制来源端口、目标端口或 TCP/UDP 协议，允许 WAN 区域访问整个 LAN 区域。
           # 不开放路由器自身 WAN input；不做 DNAT。公网访问仍要求上级网络具备到 LAN 子网的路由。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -960,9 +982,10 @@ jobs:
           ROOTFS_ARCHIVE="$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)"
           test -n "$ROOTFS_ARCHIVE" || { echo "::error::未生成 LXC rootfs tar.gz"; exit 1; }
           cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
-          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/96-nginx-allow-all-wan-admin'
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/94-wan-allow-all-router-services'
           tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-wan-to-lan-all-ports'
-          echo "LXC rootfs archive verified: openwrt.rootfs.tar.gz (WAN-to-LAN all ports)"
+          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/96-nginx-allow-all-wan-admin'
+          echo "LXC rootfs archive verified: WAN-to-router all services + WAN-to-LAN all ports"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
@@ -988,7 +1011,7 @@ jobs:
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           LuCI access: Nginx allows all IPv4 sources (0.0.0.0/0); WAN firewall allows TCP 80/443 from all IPv4 sources (public exposure risk)
-          WAN-to-LAN: all hosts, all ports and TCP/UDP protocols; upstream routing to LAN subnet required; WAN router-input policy unchanged
+          WAN-to-LAN: all hosts, all ports and protocols; WAN-to-router: all local services, all ports and protocols; public exposure risk
           LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
@@ -1024,6 +1047,7 @@ jobs:
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
             - WAN -> LAN：整个 LAN 网段所有设备、所有端口和 TCP/UDP 协议均放行（需上级网络具备到 LAN 子网的路由）
+            - WAN -> 路由器本机：所有服务、所有端口和协议均放行（包括 LuCI/SSH/DNS 等；公网暴露风险）
             - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
