@@ -153,106 +153,6 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
-          # 移除旧版 LuCI 插件内置的 admin/root 默认密码，确保新核心首次启动进入安装向导。
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          app = Path("feeds/kenzo/luci-app-adguardhome")
-          template = app / "root/usr/share/AdGuardHome/AdGuardHome_template.yaml"
-          old_config = app / "root/etc/AdGuardHome.yaml"
-          if not template.is_file():
-              raise SystemExit("AdGuard Home LuCI template is missing")
-          content = template.read_text()
-          content, count = re.subn(
-              r"(?m)^users:\s*\n(?:[ \t]*-[^\n]*\n(?:[ \t]+[^\n]*\n)*)?",
-              "users: []\n",
-              content,
-              count=1
-          )
-          if count != 1 or "users: []" not in content:
-              raise SystemExit("Cannot clear default AdGuard Home users in template")
-          if re.search(r"(?m)^\s*password:", content):
-              raise SystemExit("Default AdGuard Home password remains in template")
-          template.write_text(content)
-          # 不打包旧版预置配置；init 脚本会从上面的空 users 模板初始化配置。
-          if old_config.exists():
-              old_config.unlink()
-          print("AdGuard Home first-run wizard: no bundled admin/root password")
-          PY
-          test ! -e feeds/kenzo/luci-app-adguardhome/root/etc/AdGuardHome.yaml
-          grep -Fq 'users: []' feeds/kenzo/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml
-
-          # AdGuard Home v1.1.0-b.1：使用官方 Linux amd64 预编译包。
-          # 此版本要求 Go 1.27.4；OpenWrt 24.10.3 目标工具链较旧，
-          # 直接从官方发布包安装可避免错误地用旧 Go 编译。
-          rm -rf package/feeds/kenzo/adguardhome package/adguardhome
-          mkdir -p package/adguardhome
-          cp -a feeds/kenzo/adguardhome/. package/adguardhome/
-          cat > package/adguardhome/Makefile <<'EOF'
-          include $(TOPDIR)/rules.mk
-
-          PKG_NAME:=adguardhome
-          PKG_VERSION:=1.1.0-b.1
-          PKG_RELEASE:=1
-          PKG_SOURCE:=AdGuardHome_linux_amd64.tar.gz
-          PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)
-          PKG_HASH:=1193d486bc27a98f11d8257d6904b3a4bd1f09cfa991627aa0de6bc596987b73
-          PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
-          PKG_LICENSE:=GPL-3.0-only
-          PKG_LICENSE_FILES:=LICENSE.txt
-          PKG_CPE_ID:=cpe:/a:adguard:adguardhome
-          PKG_MAINTAINER:=AdGuard Team
-          PKG_BUILD_PARALLEL:=1
-
-          include $(INCLUDE_DIR)/package.mk
-
-          define Package/adguardhome
-            SECTION:=net
-            CATEGORY:=Network
-            TITLE:=Network-wide ads and trackers blocking DNS server
-            URL:=https://github.com/AdguardTeam/AdGuardHome
-            DEPENDS:=+ca-bundle
-            USERID:=adguardhome=853:adguardhome=853
-          endef
-
-          define Package/adguardhome/conffiles
-          /etc/adguardhome/adguardhome.yaml
-          /etc/config/adguardhome
-          endef
-
-          define Package/adguardhome/description
-            Free and open source, powerful network-wide ads and trackers blocking DNS server.
-          endef
-
-          define Build/Prepare
-            mkdir -p $(PKG_BUILD_DIR)
-            tar -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR) --strip-components=1
-          endef
-
-          define Build/Compile
-          endef
-
-          define Package/adguardhome/install
-            $(INSTALL_DIR) $(1)/usr/bin
-            $(INSTALL_BIN) $(PKG_BUILD_DIR)/AdGuardHome $(1)/usr/bin/AdGuardHome
-            $(INSTALL_DIR) $(1)/etc/capabilities
-            $(INSTALL_CONF) ./files/adguardhome.json $(1)/etc/capabilities/adguardhome.json
-            $(INSTALL_DIR) $(1)/etc/config
-            $(INSTALL_CONF) ./files/adguardhome.conf $(1)/etc/config/adguardhome
-            $(INSTALL_DIR) $(1)/etc/init.d
-            $(INSTALL_BIN) ./files/adguardhome.init $(1)/etc/init.d/adguardhome
-            $(INSTALL_DIR) $(1)/etc/sysctl.d
-            $(INSTALL_CONF) ./files/adguardhome.sysctl $(1)/etc/sysctl.d/50-adguardhome.conf
-            $(INSTALL_DIR) $(1)/etc/uci-defaults
-            $(INSTALL_BIN) ./files/adguardhome.defaults $(1)/etc/uci-defaults/adguardhome
-          endef
-
-          $(eval $(call BuildPackage,adguardhome))
-          EOF
-          test -f package/adguardhome/files/adguardhome.init
-          grep -Fq 'PKG_VERSION:=1.1.0-b.1' package/adguardhome/Makefile
-
           # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
           # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
           # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
@@ -891,7 +791,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -969,9 +869,9 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.apk' -o -name '*adguardhome*.apk' -o -name '*turboacc*.apk' \
+            \( -name '*passwall*.apk' -o -name '*turboacc*.apk' \
             -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
-            -o -name '*watchcat*.apk' -o -name '*airplay2*.apk' \
+            -o -name '*watchcat*.apk' \
             -o -name '*shairport-sync*.apk' -o -name '*warp-masque*.apk' \
             -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
             -o -name '*wechatpush*.apk' \) \
@@ -990,7 +890,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -998,8 +898,6 @@ jobs:
             echo "最终固件已包含：$pkg"
           done
           grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
-          grep -Eq '^luci-i18n-airplay2-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 AirPlay2 简体中文翻译包"; exit 1; }
-          echo "最终固件已包含：luci-i18n-airplay2-zh-cn"
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
@@ -1017,7 +915,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -1049,8 +947,8 @@ jobs:
             - WAN -> LAN：整个 LAN 网段所有设备、所有端口和 TCP/UDP 协议均放行（需上级网络具备到 LAN 子网的路由）
             - WAN -> 路由器本机：所有服务、所有端口和协议均放行（包括 LuCI/SSH/DNS 等；公网暴露风险）
             - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
-            - 已移除：DDNS-GO
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：AdGuardHome、Apple AirPlay 2、DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
             请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
