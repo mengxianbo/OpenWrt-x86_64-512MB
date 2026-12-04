@@ -241,7 +241,22 @@ jobs:
           # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
-          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
+          ./scripts/feeds install -p kenzo luci-app-quickfile quickfile
+
+          # Lucky LuCI 完整切换到用户指定的 whzhni1/luci-app-lucky；此插件自带 init/更新管理，
+          # 首次启动会自动下载官方 Lucky 核心，因此不能再同时安装 kenzo feed 的 lucky 核心包。
+          LUCKY_LUCI_COMMIT="76b3c84cb81b663031e01945d196b4ba4cab1b0d"
+          rm -rf package/feeds/kenzo/luci-app-lucky package/feeds/kenzo/lucky package/luci-app-lucky
+          git init /tmp/whzhni-lucky
+          git -C /tmp/whzhni-lucky remote add origin https://github.com/whzhni1/luci-app-lucky.git
+          git -C /tmp/whzhni-lucky fetch --depth 1 origin "$LUCKY_LUCI_COMMIT"
+          git -C /tmp/whzhni-lucky checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/whzhni-lucky rev-parse HEAD)" = "$LUCKY_LUCI_COMMIT"
+          cp -a /tmp/whzhni-lucky/luci-app-lucky package/luci-app-lucky
+          test -s package/luci-app-lucky/Makefile
+          grep -Fq 'PKG_VERSION:=2.1.5' package/luci-app-lucky/Makefile
+          echo "LUCKY_LUCI_COMMIT=$LUCKY_LUCI_COMMIT" >> "$GITHUB_ENV"
+          echo "Lucky LuCI source pinned: whzhni1/luci-app-lucky@$LUCKY_LUCI_COMMIT"
 
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
@@ -825,7 +840,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -916,7 +931,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -933,6 +948,7 @@ jobs:
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Lucky LuCI source commit: $LUCKY_LUCI_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           LuCI access: Nginx allows all IPv4 sources (0.0.0.0/0); WAN firewall allows TCP 80/443 from all IPv4 sources (public exposure risk)
@@ -972,6 +988,7 @@ jobs:
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
             - WAN -> LAN：整个 LAN 网段所有设备、所有端口和 TCP/UDP 协议均放行（需上级网络具备到 LAN 子网的路由）
+            - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
