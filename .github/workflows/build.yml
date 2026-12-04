@@ -509,24 +509,9 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
           test -f package/openrung-client/Makefile
           test -f package/luci-app-openrung/Makefile
-          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
           grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' ../config/seed.config || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
           grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' ../config/seed.config || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
           test -s package/openrung-client/files/openrung-client.bin
-
-          # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
-          git clone --depth 1 https://github.com/linkease/istore-packages.git /tmp/istore-packages
-          mkdir -p package/luci-app-airplay2
-          cp -a /tmp/istore-packages/luci-app-airplay2/. package/luci-app-airplay2/
-
-          # 上游 AirPlay2 使用旧 po/zh-cn 目录；LuCI 24.10 识别 po/zh_Hans，
-          # 通过 luci.mk 自动生成 luci-i18n-airplay2-zh-cn 子包。
-          test -s package/luci-app-airplay2/po/zh-cn/airplay2.po
-          mkdir -p package/luci-app-airplay2/po/zh_Hans
-          cp -f package/luci-app-airplay2/po/zh-cn/*.po package/luci-app-airplay2/po/zh_Hans/
-          test -s package/luci-app-airplay2/po/zh_Hans/airplay2.po
-          grep -Fq 'msgstr "AirPlay 2 音频接收器"' package/luci-app-airplay2/po/zh_Hans/airplay2.po
-          echo "AirPlay2 Simplified Chinese source prepared for LuCI zh_Hans"
 
           # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
           WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
@@ -872,7 +857,6 @@ jobs:
             \( -name '*passwall*.apk' -o -name '*turboacc*.apk' \
             -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
             -o -name '*watchcat*.apk' \
-            -o -name '*shairport-sync*.apk' -o -name '*warp-masque*.apk' \
             -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
             -o -name '*wechatpush*.apk' \) \
             -exec cp -v {} release/ \; || true
