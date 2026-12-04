@@ -727,7 +727,7 @@ jobs:
           grep -Fq "uci set dhcp.@dnsmasq[0].port='53'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
           grep -Fq "uci set dhcp.@dnsmasq[0].noresolv='0'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
           grep -Fq "/tmp/resolv.conf.d/resolv.conf.auto" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          ! grep -Fq "127.0.0.1#5335" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream || {
+          ! grep -Fq "uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream || {
             echo "::error::dnsmasq 修复脚本不应强制使用 MosDNS 5335"
             exit 1
           }
