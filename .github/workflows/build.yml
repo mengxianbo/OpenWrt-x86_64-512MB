@@ -35,7 +35,7 @@ concurrency:
 jobs:
   build:
     name: 编译 x86_64 固件
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
       OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
