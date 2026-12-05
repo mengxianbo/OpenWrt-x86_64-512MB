@@ -17,8 +17,9 @@ on:
         type: boolean
         required: true
         default: true
+  # 24.10.3 兼容分支直接执行完整构建，不再经过 main 分支的二级 dispatcher。
   push:
-    branches: [main, dnsmasq-compat-24.10.3]
+    branches: [dnsmasq-compat-24.10.3]
     paths:
       - ".github/workflows/**"
       - "config/**"
@@ -75,6 +76,9 @@ jobs:
         run: |
           set -euxo pipefail
           cd openwrt
+          for script in dnsmasq-compat.sh dnsmasq-compat.init dnsmasq-compat.uci-defaults dnsmasq-compat.hotplug; do
+            test -s "../scripts/$script" || { echo "::error::缺少 dnsmasq 兼容脚本：$script"; exit 1; }
+          done
           install -D -m 0755 ../scripts/dnsmasq-compat.sh package/base-files/files/usr/libexec/dnsmasq-compat
           install -D -m 0755 ../scripts/dnsmasq-compat.init package/base-files/files/etc/init.d/dnsmasq-compat
           install -D -m 0755 ../scripts/dnsmasq-compat.uci-defaults package/base-files/files/etc/uci-defaults/94-dnsmasq-compat
@@ -842,7 +846,26 @@ jobs:
             -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
-          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          IMG_FILE="$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          ROOTFS_FILE="$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)"
+          test -n "$IMG_FILE" || { echo "::error::未生成 x86_64 IMG 镜像"; exit 1; }
+          test -n "$ROOTFS_FILE" || { echo "::error::未生成 LXC rootfs.tar.gz，禁止发布不完整固件"; exit 1; }
+          gzip -t "$IMG_FILE"
+          tar -tzf "$ROOTFS_FILE" >/tmp/rootfs-file-list.txt
+          for required_path in \
+            "usr/libexec/dnsmasq-compat" \
+            "etc/init.d/dnsmasq-compat" \
+            "etc/uci-defaults/94-dnsmasq-compat" \
+            "etc/hotplug.d/iface/95-dnsmasq-compat"; do
+            if ! grep -Eq "(^|/)\${required_path}$" /tmp/rootfs-file-list.txt; then
+              echo "::error::LXC rootfs 缺少 dnsmasq 兼容文件：\${required_path}"
+              exit 1
+            fi
+            echo "LXC rootfs 已包含：\${required_path}"
+          done
+          echo "IMG 与 LXC rootfs 均已生成并通过完整性检查"
+
+
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
