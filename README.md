@@ -94,3 +94,8 @@ Passwall 固定使用上游 **25.4.1**，节点列表默认显示服务器 IP（
 ## 免责声明
 
 本仓库仅负责自动化集成与构建。各插件及其依赖由对应上游项目维护，版权和许可证以各自仓库为准。请遵守当地法律法规及上游项目许可证。
+
+
+## dnsmasq 兼容版构建分支
+
+当前 dnsmasq 自动兼容改动位于 `dnsmasq-compat-24.10.3` 分支，基于 OpenWrt 24.10.3 成功构建基线。该分支构建会保留 x86_64 IMG 与 LXC `openwrt.rootfs.tar.gz` 输出，以及原有 dnsmasq-full、PassWall 和 Lucky。
