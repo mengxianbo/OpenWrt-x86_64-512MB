@@ -1,9 +1,0 @@
-#!/bin/sh /etc/rc.common
-# Run before the native dnsmasq service (START=19 in the pinned OpenWrt source).
-START=18
-STOP=20
-
-start() {
-    [ -x /usr/libexec/dnsmasq-compat ] || return 0
-    /usr/libexec/dnsmasq-compat preflight
-}
