@@ -56,11 +56,17 @@ jobs:
             /usr/share/dotnet \
             /opt/ghc \
             /usr/local/share/powershell \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/local/share/vcpkg \
             /usr/share/swift \
             /usr/local/.ghcup \
+            /usr/local/lib/heroku \
             /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
+          # 删除不参与本次构建的用户级缓存；不触碰 Actions 自身运行时目录。
+          sudo rm -rf /home/runner/.cache/* /root/.cache/*
           if command -v docker >/dev/null 2>&1; then
             sudo docker image prune -af || true
             sudo docker builder prune -af || true
@@ -882,9 +888,20 @@ jobs:
             free -h
             df -h
           } | tee ../diagnostics/build-environment.txt
-          # 保留并行编译与串行详细回退；将两次输出分别写入文件，便于失败后定位具体软件包。
-          make -j"$(nproc)" 2>&1 | tee ../diagnostics/build-parallel.log || {
-            echo "::warning::并行编译失败，开始串行详细编译并保存完整日志"
+          # 限制并行任务数，避免 GitHub Hosted Runner 在大型 Go/Rust/C++ 包编译时
+          # 同时产生过多临时对象文件，导致根分区耗尽。至少 1，最多 4。
+          CPU_COUNT="$(nproc)"
+          BUILD_JOBS="$CPU_COUNT"
+          if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
+          if [ "$BUILD_JOBS" -lt 1 ]; then BUILD_JOBS=1; fi
+          echo "编译并行任务数：$BUILD_JOBS（CPU 核数：$CPU_COUNT）" | tee ../diagnostics/build-jobs.txt
+          make -j"$BUILD_JOBS" 2>&1 | tee ../diagnostics/build-parallel.log || {
+            AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+            if [ "$AVAILABLE_KB" -lt $((3 * 1024 * 1024)) ]; then
+              echo "::error::并行编译失败且剩余磁盘不足 3 GiB；停止串行重试，避免 Runner 日志再次因磁盘耗尽而崩溃"
+              exit 1
+            fi
+            echo "::warning::并行编译失败且磁盘空间充足，开始串行详细编译并保存完整日志"
             make -j1 V=s 2>&1 | tee ../diagnostics/build-serial.log
           }
           {
