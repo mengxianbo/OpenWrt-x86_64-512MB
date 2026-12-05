@@ -6,7 +6,7 @@ on:
       openwrt_version:
         description: OpenWrt 源码版本
         required: true
-        default: v25.12.6
+        default: v24.10.3
       clean_build:
         description: 清理编译缓存
         type: boolean
@@ -35,49 +35,15 @@ concurrency:
 jobs:
   build:
     name: 编译 x86_64 固件
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
+      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v24.10.3' }}
+      ROOTFS_PARTSIZE: "512"
 
     steps:
-      - name: 检出当前仓库配置与修复脚本
+      - name: 检出仓库
         uses: actions/checkout@v4
-
-      - name: 释放 GitHub Runner 磁盘空间
-        run: |
-          set -euxo pipefail
-          echo "磁盘清理前："
-          df -h /
-          # Ubuntu Hosted Runner 预装的 Android/.NET/GHC/Swift 等工具链
-          # 与 OpenWrt x86_64 固件编译无关，会挤占内核和大型 Go/Rust 包的构建空间。
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/share/powershell \
-            /usr/local/share/boost \
-            /usr/local/share/chromium \
-            /usr/local/share/vcpkg \
-            /usr/share/swift \
-            /usr/local/.ghcup \
-            /usr/local/lib/heroku \
-            /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
-          # 删除不参与本次构建的用户级缓存；不触碰 Actions 自身运行时目录。
-          sudo rm -rf /home/runner/.cache/* /root/.cache/*
-          if command -v docker >/dev/null 2>&1; then
-            sudo docker image prune -af || true
-            sudo docker builder prune -af || true
-          fi
-          echo "磁盘清理后："
-          df -h /
-          AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-          if [ "$AVAILABLE_KB" -lt $((12 * 1024 * 1024)) ]; then
-            echo "::error::清理后根分区可用空间不足 12 GiB，停止构建以避免中途 No space left on device"
-            exit 1
-          fi
 
       - name: 安装编译依赖
         run: |
@@ -158,6 +124,12 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
+          # 从 feed 和安装链接中彻底移除 AdGuardHome，避免被依赖或后续配置误选。
+          rm -rf package/feeds/kenzo/luci-app-adguardhome package/feeds/kenzo/adguardhome \
+            feeds/kenzo/luci-app-adguardhome feeds/kenzo/adguardhome package/adguardhome
+          test ! -e package/feeds/kenzo/luci-app-adguardhome
+          test ! -e package/feeds/kenzo/adguardhome
+
           # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
           # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
           # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
@@ -175,22 +147,7 @@ jobs:
           # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
-          ./scripts/feeds install -p kenzo luci-app-quickfile quickfile
-
-          # Lucky LuCI 完整切换到用户指定的 whzhni1/luci-app-lucky；此插件自带 init/更新管理，
-          # 首次启动会自动下载官方 Lucky 核心，因此不能再同时安装 kenzo feed 的 lucky 核心包。
-          LUCKY_LUCI_COMMIT="76b3c84cb81b663031e01945d196b4ba4cab1b0d"
-          rm -rf package/feeds/kenzo/luci-app-lucky package/feeds/kenzo/lucky package/luci-app-lucky
-          git init /tmp/whzhni-lucky
-          git -C /tmp/whzhni-lucky remote add origin https://github.com/whzhni1/luci-app-lucky.git
-          git -C /tmp/whzhni-lucky fetch --depth 1 origin "$LUCKY_LUCI_COMMIT"
-          git -C /tmp/whzhni-lucky checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/whzhni-lucky rev-parse HEAD)" = "$LUCKY_LUCI_COMMIT"
-          cp -a /tmp/whzhni-lucky/luci-app-lucky package/luci-app-lucky
-          test -s package/luci-app-lucky/Makefile
-          grep -Fq 'PKG_VERSION:=2.1.5' package/luci-app-lucky/Makefile
-          echo "LUCKY_LUCI_COMMIT=$LUCKY_LUCI_COMMIT" >> "$GITHUB_ENV"
-          echo "Lucky LuCI source pinned: whzhni1/luci-app-lucky@$LUCKY_LUCI_COMMIT"
+          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
@@ -650,76 +607,8 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # OpenWrt 标准状态防火墙：LAN trusted，WAN untrusted。
-          # LAN -> WAN 全端口/全协议；conntrack 自动允许 established/related 回包。
-          # WAN 默认拒绝入站与转发，仅允许 0.0.0.0/0 管理网段访问路由器本机服务。
-          # WAN 出站 ACCEPT、NAT masquerade + MSS clamping；不创建 WAN -> LAN 转发。
-          # 不重建 zone、不改 network 绑定，保留 OpenWrt 默认 DHCP/DNS/ICMPv6 规则及插件 include。
-          mkdir -p package/base-files/files/etc/uci-defaults
-          cat > package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall <<'EOF'
-          #!/bin/sh
-          set -eu
-          DEFAULTS=''
-          LAN_ZONE=''
-          WAN_ZONE=''
-          for section in $(uci show firewall | sed -n 's/^firewall\.\([^=]*\)=defaults$/\1/p'); do
-              DEFAULTS="$section"
-              break
-          done
-          for section in $(uci show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
-              zone_name="$(uci -q get "firewall.${section}.name" 2>/dev/null || true)"
-              case "$zone_name" in
-                  lan) LAN_ZONE="$section" ;;
-                  wan) WAN_ZONE="$section" ;;
-              esac
-          done
-          if [ -z "$DEFAULTS" ] || [ -z "$LAN_ZONE" ] || [ -z "$WAN_ZONE" ]; then
-              logger -t firewall "标准防火墙未应用：无法准确定位 defaults/LAN/WAN section"
-              exit 1
-          fi
-          uci set "firewall.${DEFAULTS}.input=REJECT"
-          uci set "firewall.${DEFAULTS}.output=ACCEPT"
-          uci set "firewall.${DEFAULTS}.forward=REJECT"
-          uci set "firewall.${DEFAULTS}.drop_invalid=1"
-          uci set "firewall.${DEFAULTS}.synflood_protect=1"
-          uci set "firewall.${DEFAULTS}.flow_offloading=0"
-          uci set "firewall.${DEFAULTS}.flow_offloading_hw=0"
-          uci set "firewall.${LAN_ZONE}.input=ACCEPT"
-          uci set "firewall.${LAN_ZONE}.output=ACCEPT"
-          uci set "firewall.${LAN_ZONE}.forward=ACCEPT"
-          uci set "firewall.${WAN_ZONE}.input=REJECT"
-          uci set "firewall.${WAN_ZONE}.output=ACCEPT"
-          uci set "firewall.${WAN_ZONE}.forward=REJECT"
-          uci set "firewall.${WAN_ZONE}.masq=1"
-          uci set "firewall.${WAN_ZONE}.mtu_fix=1"
-          uci -q get firewall.lan_to_wan >/dev/null 2>&1 || uci set firewall.lan_to_wan='forwarding'
-          uci set firewall.lan_to_wan.src='lan'
-          uci set firewall.lan_to_wan.dest='wan'
-          # WAN 侧只允许用户提供的上游管理网段访问路由器本机；不放行 WAN -> LAN。
-          uci -q delete firewall.wan_management 2>/dev/null || true
-          uci set firewall.wan_management='rule'
-          uci set firewall.wan_management.name='Allow-Management-From-Any-WAN-IPv4'
-          uci set firewall.wan_management.src='wan'
-          uci set firewall.wan_management.src_ip='0.0.0.0/0'
-          uci set firewall.wan_management.family='ipv4'
-          uci set firewall.wan_management.target='ACCEPT'
-          uci -q delete firewall.wan_to_lan 2>/dev/null || true
-          uci commit firewall
-          logger -t firewall "Standard firewall applied: LAN ACCEPT; WAN input REJECT except 0.0.0.0/0 to router; WAN forward REJECT; output ACCEPT; NAT/MTU fix; LAN-to-WAN enabled"
-          exit 0
-          EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          sh -n package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'firewall.${WAN_ZONE}.input=REJECT' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'firewall.${WAN_ZONE}.output=ACCEPT' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'firewall.${WAN_ZONE}.forward=REJECT' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'firewall.${WAN_ZONE}.masq=1' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'firewall.${WAN_ZONE}.mtu_fix=1' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq "uci set firewall.wan_management.src_ip='0.0.0.0/0'" package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-          grep -Fq 'uci -q delete firewall.wan_to_lan' package/base-files/files/etc/uci-defaults/95-standard-openwrt-firewall
-
           # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
-          # HTTP 80 不强制跳转 HTTPS；HTTPS 443 保留。WAN 放行由 96-nginx 脚本单独配置，不启用 uhttpd。
+          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
@@ -738,47 +627,6 @@ jobs:
           grep -Fq "uci -q delete nginx._redirect2ssl" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
-
-          # 修复 dnsmasq：标准监听 53，读取网络服务自动生成的上游 DNS。
-          # 不把 DNS 强制转发到未经确认运行的 MosDNS 5335；保留用户自定义 server 上游。
-          cat > package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream <<'EOF'
-          #!/bin/sh
-          set -eu
-
-          uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || uci add dhcp dnsmasq >/dev/null
-          uci set dhcp.@dnsmasq[0].port='53'
-          uci set dhcp.@dnsmasq[0].noresolv='0'
-          uci set dhcp.@dnsmasq[0].resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'
-          uci set dhcp.@dnsmasq[0].domainneeded='1'
-          uci set dhcp.@dnsmasq[0].boguspriv='1'
-          uci set dhcp.@dnsmasq[0].rebind_protection='1'
-
-          # 清除此前写入的失效本机 MosDNS 转发目标（IPv4/IPv6），
-          # 保留其他非本机自定义上游 DNS，避免 DNS 查询再次陷入本机回环。
-          for stale in '127.0.0.1#5335' '::1#5335' '[::1]#5335'; do
-              uci -q del_list dhcp.@dnsmasq[0].server="$stale" 2>/dev/null || true
-          done
-
-          # 使用 netifd 根据 WAN/DHCP 自动生成的上游 DNS 文件。
-          # 不设置固定 server，不将 dnsmasq 指向未确认运行的 MosDNS 端口。
-          uci set dhcp.@dnsmasq[0].noresolv='0'
-          uci set dhcp.@dnsmasq[0].resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'
-          uci set dhcp.@dnsmasq[0].cachesize='1000'
-
-          uci commit dhcp
-          [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enable
-          logger -t dns-fix 'dnsmasq-full enabled on :53; system upstream resolv.conf.auto enabled; stale localhost MosDNS:5335 entries removed'
-          exit 0
-          EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          sh -n package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          grep -Fq "uci set dhcp.@dnsmasq[0].port='53'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          grep -Fq "uci set dhcp.@dnsmasq[0].noresolv='0'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          grep -Fq "/tmp/resolv.conf.d/resolv.conf.auto" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream
-          ! grep -Fq "uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'" package/base-files/files/etc/uci-defaults/93-dnsmasq-system-upstream || {
-            echo "::error::dnsmasq 修复脚本不应强制使用 MosDNS 5335"
-            exit 1
-          }
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -814,7 +662,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns mosdns dnsmasq-full luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -841,15 +689,20 @@ jobs:
           done
           grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::defconfig 丢弃了 LuCI 简体中文语言选项"; exit 1; }
 
-          # 强制排除不需要的 AdGuardHome 与 AirPlay 2 音频服务组件。
-          for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl; do
+          # 确保 AdGuardHome 与 AirPlay 2 全套组件不进入配置。
+          for pkg in adguardhome luci-app-adguardhome luci-app-adguardhome_INCLUDE_binary luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=y$/d" .config
+            echo "# CONFIG_PACKAGE_${pkg} is not set" >> .config
+          done
+          make defconfig
+          for pkg in adguardhome luci-app-adguardhome luci-app-adguardhome_INCLUDE_binary luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
             if grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
-              echo "::error::不允许将 ${pkg} 编入固件"
+              echo "::error::AdGuardHome / AirPlay 2 组件意外启用：${pkg}"
               exit 1
             fi
           done
-          echo "AdGuardHome / AirPlay 2 package exclusion verified"
+          echo "AdGuardHome / AirPlay 2 exclusion verified in .config"
+
           cp .config ../config/build.config
 
       - name: 核验 Passwall 版本与源码提交
@@ -878,96 +731,48 @@ jobs:
       - name: 编译固件和软件包
         run: |
           set -euxo pipefail
-          echo "编译开始前磁盘空间："
-          df -h /
-          AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-          if [ "$AVAILABLE_KB" -lt $((12 * 1024 * 1024)) ]; then
-            echo "::error::编译前可用磁盘空间不足 12 GiB"
-            exit 1
-          fi
           cd openwrt
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
           fi
-          mkdir -p ../diagnostics
-          {
-            echo "===== BUILD START ====="
-            date -u
-            nproc
-            free -h
-            df -h
-          } | tee ../diagnostics/build-environment.txt
-          # 限制并行任务数，避免 GitHub Hosted Runner 在大型 Go/Rust/C++ 包编译时
-          # 同时产生过多临时对象文件，导致根分区耗尽。至少 1，最多 4。
-          CPU_COUNT="$(nproc)"
-          BUILD_JOBS="$CPU_COUNT"
-          if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
-          if [ "$BUILD_JOBS" -lt 1 ]; then BUILD_JOBS=1; fi
-          echo "编译并行任务数：$BUILD_JOBS（CPU 核数：$CPU_COUNT）" | tee ../diagnostics/build-jobs.txt
-          make -j"$BUILD_JOBS" 2>&1 | tee ../diagnostics/build-parallel.log || {
-            AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
-            if [ "$AVAILABLE_KB" -lt $((3 * 1024 * 1024)) ]; then
-              echo "::error::并行编译失败且剩余磁盘不足 3 GiB；停止串行重试，避免 Runner 日志再次因磁盘耗尽而崩溃"
-              exit 1
-            fi
-            echo "::warning::并行编译失败且磁盘空间充足，开始串行详细编译并保存完整日志"
-            make -j1 V=s 2>&1 | tee ../diagnostics/build-serial.log
-          }
-          {
-            echo "===== BUILD END ====="
-            date -u
-            free -h
-            df -h
-          } | tee ../diagnostics/build-after.txt
-
-      - name: 保存编译诊断日志
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenWrt-build-diagnostics
-          path: diagnostics/
-          if-no-files-found: warn
-          retention-days: 7
+          make -j$(nproc) || make -j1 V=s
 
       - name: 整理固件与校验文件
         run: |
           set -euxo pipefail
           mkdir -p release
           find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
-            \( -name '*combined*.img.gz' \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
             -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.apk' -o -name '*turboacc*.apk' \
-            -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
-            -o -name '*watchcat*.apk' \
-            -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
-            -o -name '*wechatpush*.apk' \) \
+            \( -name '*passwall*.ipk'  -o -name '*turboacc*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-package-manager luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
             fi
             echo "最终固件已包含：$pkg"
           done
-          for pkg in dnsmasq-full mosdns; do
-            grep -Eq "^$pkg[[:space:]]" "$MANIFEST" || { echo "::error::最终固件缺少 DNS 组件：$pkg"; exit 1; }
-          done
-          for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl; do
+          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
+          for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
             if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::已要求移除的软件包仍进入固件：$pkg"
               exit 1
             fi
           done
-          echo "移除项检查通过：AdGuardHome、Apple AirPlay 2 及相关组件均未进入固件"
-          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
+          echo "最终 manifest 已确认不包含 AdGuardHome / AirPlay 2 及音频组件"
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
@@ -975,17 +780,14 @@ jobs:
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
-          Lucky LuCI source commit: $LUCKY_LUCI_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
-          WAN input/forward REJECT except router-local management from 0.0.0.0/0; output ACCEPT; WAN masquerade and MTU fix; LAN input/output/forward ACCEPT; LAN-to-WAN forwarding; stateful return traffic allowed
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
-          DNS: dnsmasq-full listens on :53; uses /tmp/resolv.conf.d/resolv.conf.auto; custom upstream servers preserved; no forced MosDNS :5335
-          Removed: AdGuardHome, Apple AirPlay 2 (LuCI app, Shairport-Sync and translations)
+          Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
           EOF
@@ -1014,14 +816,14 @@ jobs:
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
             - 根文件系统分区规划：512MB
-            - 标准状态防火墙：LAN 本机访问/出站/转发 ACCEPT；WAN 默认入站/转发 REJECT，仅允许 0.0.0.0/0 访问路由器本机；路由器出站 ACCEPT；WAN NAT masquerade + MTU fix；LAN -> WAN 放行，已建立连接回包自动允许
-            - Lucky LuCI：whzhni1/luci-app-lucky（首次启动自动获取官方 Lucky 核心）
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
-            - 已移除：AdGuardHome、Apple AirPlay 2、DDNS-GO
+            - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
+            - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
             请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+
 
