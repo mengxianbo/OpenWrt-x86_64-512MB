@@ -40,6 +40,18 @@
 - 已移除 DDNS-GO，改用 Lucky 的动态域名功能，避免重复提供 DDNS 服务。
 - WebRTC 相关软件包
 
+## OpenWrt 24.10.3 原生 dnsmasq 自动兼容
+
+在 OpenWrt `base-files` 层集成环境识别与原生服务恢复辅助程序，保留 Passwall 所需的 `dnsmasq-full`，不替换 DNS 实现，也不由 OpenRung 接管。
+
+- 启动前识别实体机、PVE/QEMU/KVM、VMware、VirtualBox、Hyper-V、Xen，以及可识别的 LXC/Docker/Podman 容器；结果写入 `/tmp/dnsmasq-env`。
+- `/etc/config/dhcp` 只读保护：不创建、恢复、规范化、覆盖或提交 DNS/DHCP 配置，不改上游 DNS、监听端口、DHCP 地址池或接口绑定。
+- 兼容预检使用 `START=18`，先于 OpenWrt 24.10.3 原生 dnsmasq 的 `START=19` 执行。
+- 网卡上线后检测本机 DNS、LAN IPv4/IPv6 和上游 A/AAAA 查询；仅本机服务故障时才调用原生 `/etc/init.d/dnsmasq` 请求恢复，并限制重复恢复频率。
+- dnsmasq 仍由 OpenWrt 原生 procd 管理；不启动第二个 DNS 进程、不修改 Passwall 规则、不接管 OpenRung 代理端口。
+
+环境识别和启动恢复不代替 netifd 的网卡、桥接和 IP 配置；不同虚拟化平台的网络拓扑仍由 OpenWrt 现有网络配置管理。
+
 ## 编译方式
 
 1. 打开本仓库的 **Actions**。

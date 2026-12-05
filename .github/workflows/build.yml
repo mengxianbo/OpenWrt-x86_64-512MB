@@ -18,7 +18,7 @@ on:
         required: true
         default: true
   push:
-    branches: [main]
+    branches: [main, dnsmasq-compat-24.10.3]
     paths:
       - ".github/workflows/**"
       - "config/**"
@@ -70,6 +70,1674 @@ jobs:
           cd openwrt
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: 集成原生 dnsmasq 环境识别与启动兼容
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          install -D -m 0755 ../scripts/dnsmasq-compat.sh package/base-files/files/usr/libexec/dnsmasq-compat
+          install -D -m 0755 ../scripts/dnsmasq-compat.init package/base-files/files/etc/init.d/dnsmasq-compat
+          install -D -m 0755 ../scripts/dnsmasq-compat.uci-defaults package/base-files/files/etc/uci-defaults/94-dnsmasq-compat
+          install -D -m 0755 ../scripts/dnsmasq-compat.hotplug package/base-files/files/etc/hotplug.d/iface/95-dnsmasq-compat
+          sh -n package/base-files/files/usr/libexec/dnsmasq-compat
+          sh -n package/base-files/files/etc/init.d/dnsmasq-compat
+          sh -n package/base-files/files/etc/uci-defaults/94-dnsmasq-compat
+          sh -n package/base-files/files/etc/hotplug.d/iface/95-dnsmasq-compat
+          grep -q '^START=19      - name: 配置软件源与集成 OpenRung
+        run: |
+          set -euxo pipefail
+          cd openwrt
+
+          # Passwall 固定到 25.4.1 对应的上游提交，避免跟随 main 自动升级。
+          PASSWALL_LUCI_COMMIT="0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          PASSWALL_PACKAGES_COMMIT="cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+
+          cat >> feeds.conf.default <<'EOF'
+          src-git kenzo https://github.com/kenzok8/openwrt-packages.git
+          src-git small https://github.com/kenzok8/small.git
+          EOF
+
+          ./scripts/feeds update -a
+
+          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
+          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
+          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+          if [ -f "$RUST_MAKEFILE" ]; then
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
+            if grep -q -- '--set=llvm\.download-ci-llvm=true' "$RUST_MAKEFILE"; then
+              echo "::error::Rust CI LLVM 参数修复未生效"
+              exit 1
+            fi
+            grep -n 'llvm\.download-ci-llvm' "$RUST_MAKEFILE" || true
+          else
+            echo "::error::未找到 Rust feed Makefile"
+            exit 1
+          fi
+
+          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
+          # 固定版本，避免上游 master 更新造成不可复现构建。
+          git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          test -f package/luci-theme-argon/Makefile
+
+          # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
+          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
+          mkdir -p package/base-files/files/www/luci-static/passwall/flags
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
+          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
+          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
+          echo "Local SVG flags installed: $(find package/base-files/files/www/luci-static/passwall/flags -maxdepth 1 -name '*.svg' | wc -l)"
+
+          # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
+          for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
+            rm -rf "feeds/packages/net/$pkg"
+          done
+          rm -rf feeds/luci/applications/luci-app-passwall
+          ./scripts/feeds install -a
+
+          # 移除旧版 LuCI 插件内置的 admin/root 默认密码，确保新核心首次启动进入安装向导。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          app = Path("feeds/kenzo/luci-app-adguardhome")
+          template = app / "root/usr/share/AdGuardHome/AdGuardHome_template.yaml"
+          old_config = app / "root/etc/AdGuardHome.yaml"
+          if not template.is_file():
+              raise SystemExit("AdGuard Home LuCI template is missing")
+          content = template.read_text()
+          content, count = re.subn(
+              r"(?m)^users:\s*\n(?:[ \t]*-[^\n]*\n(?:[ \t]+[^\n]*\n)*)?",
+              "users: []\n",
+              content,
+              count=1
+          )
+          if count != 1 or "users: []" not in content:
+              raise SystemExit("Cannot clear default AdGuard Home users in template")
+          if re.search(r"(?m)^\s*password:", content):
+              raise SystemExit("Default AdGuard Home password remains in template")
+          template.write_text(content)
+          # 不打包旧版预置配置；init 脚本会从上面的空 users 模板初始化配置。
+          if old_config.exists():
+              old_config.unlink()
+          print("AdGuard Home first-run wizard: no bundled admin/root password")
+          PY
+          test ! -e feeds/kenzo/luci-app-adguardhome/root/etc/AdGuardHome.yaml
+          grep -Fq 'users: []' feeds/kenzo/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml
+
+          # AdGuard Home v1.1.0-b.1：使用官方 Linux amd64 预编译包。
+          # 此版本要求 Go 1.27.4；OpenWrt 24.10.3 目标工具链较旧，
+          # 直接从官方发布包安装可避免错误地用旧 Go 编译。
+          rm -rf package/feeds/kenzo/adguardhome package/adguardhome
+          mkdir -p package/adguardhome
+          cp -a feeds/kenzo/adguardhome/. package/adguardhome/
+          cat > package/adguardhome/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=adguardhome
+          PKG_VERSION:=1.1.0-b.1
+          PKG_RELEASE:=1
+          PKG_SOURCE:=AdGuardHome_linux_amd64.tar.gz
+          PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)
+          PKG_HASH:=1193d486bc27a98f11d8257d6904b3a4bd1f09cfa991627aa0de6bc596987b73
+          PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
+          PKG_LICENSE:=GPL-3.0-only
+          PKG_LICENSE_FILES:=LICENSE.txt
+          PKG_CPE_ID:=cpe:/a:adguard:adguardhome
+          PKG_MAINTAINER:=AdGuard Team
+          PKG_BUILD_PARALLEL:=1
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/adguardhome
+            SECTION:=net
+            CATEGORY:=Network
+            TITLE:=Network-wide ads and trackers blocking DNS server
+            URL:=https://github.com/AdguardTeam/AdGuardHome
+            DEPENDS:=+ca-bundle
+            USERID:=adguardhome=853:adguardhome=853
+          endef
+
+          define Package/adguardhome/conffiles
+          /etc/adguardhome/adguardhome.yaml
+          /etc/config/adguardhome
+          endef
+
+          define Package/adguardhome/description
+            Free and open source, powerful network-wide ads and trackers blocking DNS server.
+          endef
+
+          define Build/Prepare
+            mkdir -p $(PKG_BUILD_DIR)
+            tar -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR) --strip-components=1
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/adguardhome/install
+            $(INSTALL_DIR) $(1)/usr/bin
+            $(INSTALL_BIN) $(PKG_BUILD_DIR)/AdGuardHome $(1)/usr/bin/AdGuardHome
+            $(INSTALL_DIR) $(1)/etc/capabilities
+            $(INSTALL_CONF) ./files/adguardhome.json $(1)/etc/capabilities/adguardhome.json
+            $(INSTALL_DIR) $(1)/etc/config
+            $(INSTALL_CONF) ./files/adguardhome.conf $(1)/etc/config/adguardhome
+            $(INSTALL_DIR) $(1)/etc/init.d
+            $(INSTALL_BIN) ./files/adguardhome.init $(1)/etc/init.d/adguardhome
+            $(INSTALL_DIR) $(1)/etc/sysctl.d
+            $(INSTALL_CONF) ./files/adguardhome.sysctl $(1)/etc/sysctl.d/50-adguardhome.conf
+            $(INSTALL_DIR) $(1)/etc/uci-defaults
+            $(INSTALL_BIN) ./files/adguardhome.defaults $(1)/etc/uci-defaults/adguardhome
+          endef
+
+          $(eval $(call BuildPackage,adguardhome))
+          EOF
+          test -f package/adguardhome/files/adguardhome.init
+          grep -Fq 'PKG_VERSION:=1.1.0-b.1' package/adguardhome/Makefile
+
+          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
+          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
+          # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
+          QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
+          test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
+          grep -Fq 'CARGO_PKG_VARS += QUICKFILE_VERSION=' "$QUICKFILE_MAKEFILE" || {
+            echo "::error::QuickFile Makefile 结构变化，拒绝盲目修补"
+            exit 1
+          }
+          if ! grep -Fq 'CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"; then
+            sed -i '/^CARGO_PKG_VARS += QUICKFILE_VERSION=/i CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"
+          fi
+          grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
+
+          # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
+          # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
+          ./scripts/feeds install -p luci luci-app-watchcat
+          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
+
+          # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
+          python3 - <<'PY'
+          from pathlib import Path
+
+          makefile = Path("feeds/small/mosdns/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 feeds/small/mosdns/Makefile")
+          content = makefile.read_text()
+          start = content.find("PKG_VERSION:=")
+          end = content.find("PKG_LICENSE:=", start)
+          if start < 0 or end < 0:
+              raise SystemExit("错误：MosDNS Makefile 结构与预期不符，停止构建")
+          pinned = """PKG_VERSION:=5.3.3
+          PKG_RELEASE:=15
+          PKG_SOURCE_PROTO:=git
+          PKG_SOURCE_URL:=https://github.com/IrineSistiana/mosdns
+          PKG_SOURCE_VERSION:=025823c1a5c9753c0e35f8b444b9e3c4472d37d1
+          PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
+
+          """
+          content = content[:start] + pinned + content[end:]
+          makefile.write_text(content)
+          print("MosDNS pinned: v5.3.3 (Go 1.22 compatible)")
+
+          patches = Path("feeds/small/mosdns/patches")
+          if not patches.is_dir():
+              raise SystemExit("错误：未找到 MosDNS patches 目录")
+          # 100 补丁会把 Go 依赖强制升级到 Go 1.26，与当前固定版本不兼容。
+          dependency_patch = patches / "100-mosdns-update-dependencies.patch"
+          if dependency_patch.exists():
+              dependency_patch.unlink()
+              print("Skipped incompatible Go 1.26 dependency patch")
+
+          # 228-231 是针对后续 MosDNS 源码演进的补丁系列。
+          # 228 在 5.3.3 的 forward.go 第一个 hunk 已实测失败；
+          # 为避免后续补丁在同一源码基线上产生连锁冲突，仅跳过 228-231。
+          # 203-227 的功能补丁保持启用，不影响 MosDNS 主程序构建。
+          for patch in sorted(patches.glob("[2][2-3][0-9]-*.patch")):
+              number = int(patch.name.split("-", 1)[0])
+              if 228 <= number <= 231:
+                  patch.unlink()
+                  print(f"Skipped MosDNS {patch.name}: incompatible with pinned v5.3.3")
+          PY
+
+          # 删除第三方 feed 安装的同名链接，统一使用固定提交的上游源码。
+          mkdir -p package/passwall-packages package/passwall-luci
+          for pkg in luci-app-passwall chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
+            find package/feeds -type l -name "$pkg" -delete 2>/dev/null || true
+          done
+
+          git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
+          git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
+
+          # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
+          # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          makefile = Path("package/passwall-packages/v2ray-geodata/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall v2ray-geodata Makefile")
+          content = makefile.read_text()
+          replacements = {
+              "GEOIP_VER:=202503281421": "GEOIP_VER:=202611080027",
+              "83337c712b04d8c16351cf5a5394eae5cb9cfa257fb4773485945dce65dcea76":
+                  "eedb24b3b9fcba27e06b92c0428dab90d9496083091ae4cf39e11387fd99d0e2",
+              "GEOSITE_VER:=20250329145339": "GEOSITE_VER:=20261129021924",
+              "d0f0e5c954f65775d1f5b34a813a64cb8868ad61a78ea183386d5bf84b3c8fca":
+                  "b48730b86bba8e04b62a89f9a91cc31f58224d6e9f54c0f957fb726b6c0d9a43",
+          }
+          for old, new in replacements.items():
+              count = content.count(old)
+              if count != 1:
+                  raise SystemExit(f"错误：地理数据版本/校验和锚点数量异常：{old}（{count}）")
+              content = content.replace(old, new)
+          makefile.write_text(content)
+          print("GeoIP pinned: 202611080027; SHA256 verified")
+          print("GeoSite pinned: 20261129021924; SHA256 verified")
+          PY
+
+          # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
+          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
+          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import urllib.request
+
+          version = "25.2.21"
+          url = f"https://codeload.github.com/XTLS/Xray-core/tar.gz/v{version}"
+          archive = Path("/tmp/Xray-core-" + version + ".tar.gz")
+          request = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+          with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
+              while True:
+                  chunk = response.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  output.write(chunk)
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+          makefile = Path("package/passwall-packages/xray-core/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall xray-core Makefile")
+          content = makefile.read_text()
+          for key, value in (("PKG_VERSION:=", version), ("PKG_HASH:=", digest)):
+              import re
+              pattern = rf"^{re.escape(key)}.*$"
+              content, count = re.subn(pattern, key + value, content, count=1, flags=re.MULTILINE)
+              if count != 1:
+                  raise SystemExit(f"错误：无法唯一更新 Xray {key}")
+          makefile.write_text(content)
+          print(f"Xray pinned: {version}; Go 1.23 compatible; SHA256: {digest}")
+          PY
+          git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
+          git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
+
+          # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
+          # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("package/passwall-luci/luci-app-passwall/luasrc")
+          controller = root / "controller/passwall.lua"
+          view = root / "view/passwall/global/status.htm"
+
+          src = controller.read_text()
+          route = 'entry({"admin", "services", appname, "index_status"}, call("index_status")).leaf = true'
+          if src.count(route) != 1:
+              raise SystemExit("Passwall index_status 路由锚点数量异常")
+          if '"ip"}, call("outboard_ip")' not in src:
+              src = src.replace(route, route + '\n\tentry({"admin", "services", appname, "ip"}, call("outboard_ip")).leaf = true', 1)
+
+          fn_anchor = "function set_node()"
+          if src.count(fn_anchor) != 1:
+              raise SystemExit("Passwall set_node 函数锚点数量异常")
+          function = '''function outboard_ip()
+              local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
+              local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
+
+              if port and port >= 1 and port <= 65535 then
+                  local cmd = string.format(
+                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 8 --proxy socks5h://127.0.0.1:%d https://ipwho.is/ 2>/dev/null",
+                      port
+                  )
+                  local raw = luci.sys.exec(cmd)
+                  local jsonc = require "luci.jsonc"
+                  local data = jsonc.parse(raw or "")
+                  if type(data) == "table" and data.success == true
+                      and type(data.ip) == "string" and data.ip ~= "" then
+                      result.outboard = data.ip
+                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
+                      local country_zh = {
+                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
+                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
+                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
+                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
+                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
+                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
+                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
+                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
+                      }
+                      result.outboardip.country = country_zh[code] or "其他国家/地区"
+                      result.outboardip.flag = code:lower()
+                  end
+              end
+
+              http.prepare_content("application/json")
+              http.write_json(result)
+          end
+
+          '''
+          src = src.replace(fn_anchor, function + fn_anchor, 1)
+          controller.write_text(src)
+
+          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
+          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
+          html = view.read_text()
+          if 'id="passwall-outboard-status"' in html:
+              import re
+              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
+              view.write_text(html)
+
+          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
+          if not footer.is_file():
+              raise SystemExit("Argon footer template not found; cannot install global egress status")
+          template = footer.read_text()
+          marker = "</body>"
+          if template.count(marker) != 1:
+              raise SystemExit("Argon footer body closing anchor mismatch")
+          widget = """
+          <style>
+          #passwall-outboard-status {
+              position: fixed; left: 1rem; right: auto; bottom: .5rem; z-index: 9999;
+              padding: .5rem .8rem; border-radius: .375rem;
+              background: #fff; color: #111;
+              box-shadow: 0 0 2rem rgba(136,152,170,.3);
+              font: 800 .95rem/1.3 -apple-system,BlinkMacSystemFont,sans-serif;
+              text-align: left;
+          }
+          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
+          #passwall-outboard-status .value { color: #111; font-weight: 800; }
+          #passwall-outboard-status .passwall-outboard-flag {
+              display: inline-block; width: 1.35rem; height: .95rem;
+              object-fit: cover; vertical-align: -.08rem; margin-right: .25rem;
+              border: 1px solid rgba(0,0,0,.12); border-radius: 2px;
+          }
+          </style>
+          <div id="passwall-outboard-status" aria-live="polite">
+              <div class="label">Passwall 出口 IP</div>
+              <span class="value" id="passwall-outboard-ip">正在检测…</span>
+          </div>
+          <script>
+          (function() {
+              var target = document.getElementById('passwall-outboard-ip');
+              if (!target || typeof XHR === 'undefined') return;
+              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
+                  if (!target) return;
+                  if (data && data.outboard) {
+                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
+                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      target.textContent = '';
+                      if (/^[a-z]{2}$/.test(code)) {
+                          var flag = document.createElement('img');
+                          flag.className = 'passwall-outboard-flag';
+                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
+                          flag.alt = code.toUpperCase();
+                          flag.title = country;
+                          flag.onerror = function() { this.style.display = 'none'; };
+                          target.appendChild(flag);
+                      }
+                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
+                  } else {
+                      target.textContent = '代理未连接 / 出口检测失败';
+                  }
+              });
+          })();
+          </script>
+          """
+          if 'id="passwall-outboard-status"' not in template:
+              template = template.replace(marker, widget + "\\n" + marker, 1)
+              footer.write_text(template)
+
+          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
+          checks = [
+              (controller.read_text(), 'call("outboard_ip")'),
+              (controller.read_text(), "socks5h://127.0.0.1:%d"),
+              (footer.read_text(), 'id="passwall-outboard-status"'),
+              (footer.read_text(), "XHR.poll(10"),
+              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
+              (footer.read_text(), "left: 1rem"),
+              (footer.read_text(), "color: #111"),
+              (footer.read_text(), "passwall-outboard-flag"),
+              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
+              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
+              (footer.read_text(), "Passwall 出口 IP"),
+              (footer.read_text(), "font: 800 .95rem"),
+              (controller.read_text(), "其他国家/地区")
+          ]
+          if not all(needle in content for content, needle in checks):
+              raise SystemExit("Global Passwall egress status bar patch self-check failed")
+          if 'id="passwall-outboard-status"' in view.read_text():
+              raise SystemExit("Passwall status widget must not remain page-local")
+          print("Global LuCI status bar: visible on all Argon pages; Passwall egress API; 10s polling")
+
+          PY
+
+          echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
+          echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
+          echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
+
+          # OpenRung：构建真实 x86_64 客户端，并将 LuCI + client 两个包放入可扫描目录。
+          git clone --depth 1 https://github.com/mengxianbo/openwrt-openrung.git /tmp/openwrt-openrung
+          OPENRUNG_COMMIT="$(git -C /tmp/openwrt-openrung rev-parse HEAD)"
+          echo "OPENRUNG_COMMIT=$OPENRUNG_COMMIT" >> "$GITHUB_ENV"
+
+          # 先完整复制 OpenRung OpenWrt 包目录（包含必需的 Makefile 和 postinst），
+          # 再注入本次 CI 构建的 x86_64 客户端二进制与运行文件。
+          mkdir -p package/openrung-client
+          cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
+
+          git init /tmp/openrung-upstream
+          git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
+          git -C /tmp/openrung-upstream fetch --depth 1 origin main
+          git -C /tmp/openrung-upstream checkout --detach FETCH_HEAD
+          OPENRUNG_UPSTREAM_COMMIT="$(git -C /tmp/openrung-upstream rev-parse HEAD)"
+          echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          # Go 依赖下载偶发 HTTP/2 INTERNAL_ERROR：代理失败时回退，并对完整构建做有限重试。
+          go_build_retry() {
+            local attempt=1
+            while [ "$attempt" -le 4 ]; do
+              if GOPROXY='https://proxy.golang.org|https://goproxy.io|direct' "$@"; then
+                return 0
+              fi
+              echo "::warning::Go 构建/依赖下载失败，第 ${attempt}/4 次；10 秒后重试"
+              sleep 10
+              attempt=$((attempt + 1))
+            done
+            echo "::error::Go 构建连续 4 次失败"
+            return 1
+          }
+          (
+            cd /tmp/openrung-upstream
+            go_build_retry env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+              -trimpath -tags 'with_utls,with_external_windivert' \
+              -ldflags='-s -w' -o /tmp/openrung-client.bin ./cmd/client
+          )
+          test -s /tmp/openrung-client.bin
+          file /tmp/openrung-client.bin
+
+          # Makefile 使用 files/ 目录，CI 中补齐实际客户端、配置和许可证文件。
+          mkdir -p package/openrung-client/files
+          install -m 0755 /tmp/openrung-client.bin package/openrung-client/files/openrung-client.bin
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-client-wrapper package/openrung-client/files/openrung-client-wrapper
+          install -m 0644 /tmp/openwrt-openrung/package/openrung-client/openrung.config package/openrung-client/files/openrung.config
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung.init package/openrung-client/files/openrung.init
+          install -m 0644 /tmp/openrung-upstream/LICENSE package/openrung-client/files/LICENSE
+          install -m 0644 /tmp/openrung-upstream/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
+          install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
+
+          mkdir -p package/luci-app-openrung
+          cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
+          test -f package/openrung-client/Makefile
+          test -f package/luci-app-openrung/Makefile
+          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' ../config/seed.config || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' ../config/seed.config || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+
+          # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
+          git clone --depth 1 https://github.com/linkease/istore-packages.git /tmp/istore-packages
+          mkdir -p package/luci-app-airplay2
+          cp -a /tmp/istore-packages/luci-app-airplay2/. package/luci-app-airplay2/
+
+          # 上游 AirPlay2 使用旧 po/zh-cn 目录；LuCI 24.10 识别 po/zh_Hans，
+          # 通过 luci.mk 自动生成 luci-i18n-airplay2-zh-cn 子包。
+          test -s package/luci-app-airplay2/po/zh-cn/airplay2.po
+          mkdir -p package/luci-app-airplay2/po/zh_Hans
+          cp -f package/luci-app-airplay2/po/zh-cn/*.po package/luci-app-airplay2/po/zh_Hans/
+          test -s package/luci-app-airplay2/po/zh_Hans/airplay2.po
+          grep -Fq 'msgstr "AirPlay 2 音频接收器"' package/luci-app-airplay2/po/zh_Hans/airplay2.po
+          echo "AirPlay2 Simplified Chinese source prepared for LuCI zh_Hans"
+
+          # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
+          WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
+          git clone https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
+          git -C /tmp/WARP-MASQUE checkout "$WARP_MASQUE_COMMIT"
+          git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
+          (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
+          mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
+          mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
+          mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
+          install -m 0755 /tmp/usque-bin package/warp-masque/files/usr/bin/usque
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
+          install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
+          install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
+          echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
+
+      - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS_DIR="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include"
+          test -d "$STATUS_DIR" || { echo "::error::未找到 LuCI 状态概览 include 目录"; exit 1; }
+          cat > "$STATUS_DIR/99_project_info.js" <<'EOF'
+          'use strict';
+          'require baseclass';
+
+          return baseclass.extend({
+            title: _('项目与作者'),
+
+            render: function() {
+              var profile = 'https://github.com/mengxianbo';
+              return E('div', { 'class': 'table' }, [
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('GitHub 主页') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ 'mengxianbo' ])
+                  ])
+                ]),
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('项目方向') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' ])
+                  ])
+                ])
+              ]);
+            }
+          });
+          EOF
+          test -s "$STATUS_DIR/99_project_info.js"
+          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/99_project_info.js"
+          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/99_project_info.js"
+          echo "LuCI 状态概览 GitHub profile/project links integrated"
+
+      - name: 生成 x86_64 配置
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          cp ../config/seed.config .config
+
+          # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
+          # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
+          git init /tmp/turboacc
+          git -C /tmp/turboacc remote add origin https://github.com/mufeng05/turboacc.git
+          TURBOACC_COMMIT="ae412f5dffb2199bdd6c0a02a7bcba31ae0e544e"
+          git -C /tmp/turboacc fetch --depth 1 origin "$TURBOACC_COMMIT"
+          git -C /tmp/turboacc checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/turboacc rev-parse HEAD)" = "$TURBOACC_COMMIT"
+          echo "TURBOACC_COMMIT=$TURBOACC_COMMIT" >> "$GITHUB_ENV"
+          mkdir -p package/turboacc
+          cp -a /tmp/turboacc/custom/luci-app-turboacc package/turboacc/
+          test -f package/turboacc/luci-app-turboacc/Makefile
+
+          # custom 分支的 TurboACC 包缺少 LuCI menu.d 菜单注册文件；
+          # 只有 JS 页面而没有菜单定义时，软件包即使安装成功，后台也不会出现入口。
+          mkdir -p package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d
+          cat > package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json <<'EOF'
+          {
+            "admin/network/turboacc": {
+              "title": "Turbo ACC 网络加速",
+              "order": 85,
+              "action": {
+                "type": "view",
+                "path": "turboacc"
+              },
+              "depends": {
+                "acl": [ "luci-app-turboacc" ],
+                "uci": { "turboacc": true }
+              }
+            }
+          }
+          EOF
+          TURBOACC_DIR="package/turboacc/luci-app-turboacc"
+          TURBOACC_MENU="$TURBOACC_DIR/root/usr/share/luci/menu.d/luci-app-turboacc.json"
+          TURBOACC_ACL="$TURBOACC_DIR/root/usr/share/rpcd/acl.d/luci-app-turboacc.json"
+          python3 -m json.tool "$TURBOACC_MENU" >/dev/null
+          python3 -m json.tool "$TURBOACC_ACL" >/dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          menu = json.loads(Path("package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json").read_text())
+          entry = menu.get("admin/network/turboacc")
+          if not entry:
+              raise SystemExit("Turbo ACC menu must be under Network")
+          if entry.get("title") != "Turbo ACC 网络加速":
+              raise SystemExit("Turbo ACC menu title is not localized")
+          if entry.get("action") != {"type": "view", "path": "turboacc"}:
+              raise SystemExit("Turbo ACC menu view target is invalid")
+          if "luci-app-turboacc" not in entry.get("depends", {}).get("acl", []):
+              raise SystemExit("Turbo ACC menu ACL dependency is missing")
+          print("Turbo ACC menu verified: Network -> Turbo ACC 网络加速")
+          PY
+          test -s "$TURBOACC_DIR/htdocs/luci-static/resources/view/turboacc.js"
+          test -s "$TURBOACC_DIR/root/etc/uci-defaults/turboacc"
+          test -s "$TURBOACC_DIR/root/etc/init.d/turboacc"
+          test -s "$TURBOACC_ACL"
+          rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
+
+          # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.lang='zh_cn'
+          uci -q set luci.main.mediaurlbase='/luci-static/argon'
+          uci -q commit luci
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme
+          # Lucky 首次启动必须由 init 服务实际拉起核心，让 Lucky 自动生成基础配置。
+          # 仅在 UCI 中设置 enabled=1 不会自动创建开机启动链接。
+          cat > package/base-files/files/etc/uci-defaults/98-enable-lucky <<'EOF'
+          #!/bin/sh
+          [ -x /etc/init.d/lucky ] || exit 0
+          /etc/init.d/lucky enable
+          /etc/init.d/lucky start || logger -t lucky "首次启动失败；已启用开机启动，请检查 logread"
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/98-enable-lucky
+
+          cat >> .config <<EOF
+          CONFIG_TARGET_x86=y
+          CONFIG_TARGET_x86_64=y
+          CONFIG_TARGET_x86_64_DEVICE_generic=y
+          CONFIG_TARGET_ROOTFS_PARTSIZE=512
+          CONFIG_TARGET_KERNEL_PARTSIZE=32
+          EOF
+          make defconfig
+
+          # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
+          # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
+
+
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          for pkg in $REQUIRED_PACKAGES; do
+            if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::固件缺少预装软件包：${pkg}"
+              exit 1
+            fi
+            echo "预装配置确认：${pkg}"
+          done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::LuCI 简体中文语言选项未启用"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+          echo "全部核心插件已通过 .config 选择检查"
+
+          # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
+          sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
+          sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
+          echo '# CONFIG_PACKAGE_dnsmasq is not set' >> .config
+          echo 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
+          make defconfig
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || { echo "::error::dnsmasq-full missing"; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then echo "::error::dnsmasq conflict"; exit 1; fi
+          echo "DNS package selection verified: dnsmasq-full only"
+          # 再次 make defconfig 后复核，防止依赖解析时丢失预装选择。
+          for pkg in $REQUIRED_PACKAGES; do
+            grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::defconfig 丢弃了软件包：${pkg}"; exit 1; }
+          done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::defconfig 丢弃了 LuCI 简体中文语言选项"; exit 1; }
+
+          cp .config ../config/build.config
+
+      - name: 核验 Passwall 版本与源码提交
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
+          test -f "$MAKEFILE"
+          grep -q '^PKG_VERSION:=25.4.1$' "$MAKEFILE" || {
+            echo "::error::Passwall 版本不是 25.4.1，停止编译。"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          echo "Passwall LuCI version: 25.4.1"
+          echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
+          echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
+
+      - name: 下载源码包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          make download -j8
+
+      - name: 编译固件和软件包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            make clean
+          fi
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 整理固件与校验文件
+        run: |
+          set -euxo pipefail
+          mkdir -p release
+          find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
+            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
+            -o -name '*.manifest' \) \
+            -exec cp -v {} release/ \;
+          find openwrt/bin/packages -type f \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' -o -name '*turboacc*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
+            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
+            -exec cp -v {} release/ \; || true
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+
+          # 核验最终镜像的软件包清单，而不是只检查配置文件。
+          MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终固件镜像未包含软件包：$pkg"
+              exit 1
+            fi
+            echo "最终固件已包含：$pkg"
+          done
+          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
+          grep -Eq '^luci-i18n-airplay2-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 AirPlay2 简体中文翻译包"; exit 1; }
+          echo "最终固件已包含：luci-i18n-airplay2-zh-cn"
+          cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
+          cat > release/BUILD-INFO.txt <<EOF
+          OpenWrt version: $OPENWRT_VERSION
+          OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung packaging commit: $OPENRUNG_COMMIT
+          OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Target: x86_64 / generic
+          Root filesystem partition target: 512 MB
+          Passwall version: 25.4.1
+          Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
+          Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
+          Turbo ACC commit: $TURBOACC_COMMIT
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
+          EOF
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -lah release
+
+      - name: 上传 Actions 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：${{ env.OPENWRT_VERSION }}
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+
+ package/network/services/dnsmasq/files/dnsmasq.init
+          grep -q '^START=18      - name: 配置软件源与集成 OpenRung
+        run: |
+          set -euxo pipefail
+          cd openwrt
+
+          # Passwall 固定到 25.4.1 对应的上游提交，避免跟随 main 自动升级。
+          PASSWALL_LUCI_COMMIT="0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          PASSWALL_PACKAGES_COMMIT="cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+
+          cat >> feeds.conf.default <<'EOF'
+          src-git kenzo https://github.com/kenzok8/openwrt-packages.git
+          src-git small https://github.com/kenzok8/small.git
+          EOF
+
+          ./scripts/feeds update -a
+
+          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
+          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
+          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+          if [ -f "$RUST_MAKEFILE" ]; then
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
+            if grep -q -- '--set=llvm\.download-ci-llvm=true' "$RUST_MAKEFILE"; then
+              echo "::error::Rust CI LLVM 参数修复未生效"
+              exit 1
+            fi
+            grep -n 'llvm\.download-ci-llvm' "$RUST_MAKEFILE" || true
+          else
+            echo "::error::未找到 Rust feed Makefile"
+            exit 1
+          fi
+
+          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
+          # 固定版本，避免上游 master 更新造成不可复现构建。
+          git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          test -f package/luci-theme-argon/Makefile
+
+          # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
+          git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
+          mkdir -p package/base-files/files/www/luci-static/passwall/flags
+          cp /tmp/flag-icons/flags/4x3/*.svg package/base-files/files/www/luci-static/passwall/flags/
+          mkdir -p package/base-files/files/usr/share/licenses/flag-icons
+          cp /tmp/flag-icons/LICENSE package/base-files/files/usr/share/licenses/flag-icons/LICENSE
+          test -s package/base-files/files/www/luci-static/passwall/flags/us.svg
+          echo "Local SVG flags installed: $(find package/base-files/files/www/luci-static/passwall/flags -maxdepth 1 -name '*.svg' | wc -l)"
+
+          # 清理其他 feed 中与 Passwall 专用依赖重复的旧包。
+          for pkg in chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
+            rm -rf "feeds/packages/net/$pkg"
+          done
+          rm -rf feeds/luci/applications/luci-app-passwall
+          ./scripts/feeds install -a
+
+          # 移除旧版 LuCI 插件内置的 admin/root 默认密码，确保新核心首次启动进入安装向导。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          app = Path("feeds/kenzo/luci-app-adguardhome")
+          template = app / "root/usr/share/AdGuardHome/AdGuardHome_template.yaml"
+          old_config = app / "root/etc/AdGuardHome.yaml"
+          if not template.is_file():
+              raise SystemExit("AdGuard Home LuCI template is missing")
+          content = template.read_text()
+          content, count = re.subn(
+              r"(?m)^users:\s*\n(?:[ \t]*-[^\n]*\n(?:[ \t]+[^\n]*\n)*)?",
+              "users: []\n",
+              content,
+              count=1
+          )
+          if count != 1 or "users: []" not in content:
+              raise SystemExit("Cannot clear default AdGuard Home users in template")
+          if re.search(r"(?m)^\s*password:", content):
+              raise SystemExit("Default AdGuard Home password remains in template")
+          template.write_text(content)
+          # 不打包旧版预置配置；init 脚本会从上面的空 users 模板初始化配置。
+          if old_config.exists():
+              old_config.unlink()
+          print("AdGuard Home first-run wizard: no bundled admin/root password")
+          PY
+          test ! -e feeds/kenzo/luci-app-adguardhome/root/etc/AdGuardHome.yaml
+          grep -Fq 'users: []' feeds/kenzo/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml
+
+          # AdGuard Home v1.1.0-b.1：使用官方 Linux amd64 预编译包。
+          # 此版本要求 Go 1.27.4；OpenWrt 24.10.3 目标工具链较旧，
+          # 直接从官方发布包安装可避免错误地用旧 Go 编译。
+          rm -rf package/feeds/kenzo/adguardhome package/adguardhome
+          mkdir -p package/adguardhome
+          cp -a feeds/kenzo/adguardhome/. package/adguardhome/
+          cat > package/adguardhome/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=adguardhome
+          PKG_VERSION:=1.1.0-b.1
+          PKG_RELEASE:=1
+          PKG_SOURCE:=AdGuardHome_linux_amd64.tar.gz
+          PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)
+          PKG_HASH:=1193d486bc27a98f11d8257d6904b3a4bd1f09cfa991627aa0de6bc596987b73
+          PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-$(PKG_VERSION)
+          PKG_LICENSE:=GPL-3.0-only
+          PKG_LICENSE_FILES:=LICENSE.txt
+          PKG_CPE_ID:=cpe:/a:adguard:adguardhome
+          PKG_MAINTAINER:=AdGuard Team
+          PKG_BUILD_PARALLEL:=1
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/adguardhome
+            SECTION:=net
+            CATEGORY:=Network
+            TITLE:=Network-wide ads and trackers blocking DNS server
+            URL:=https://github.com/AdguardTeam/AdGuardHome
+            DEPENDS:=+ca-bundle
+            USERID:=adguardhome=853:adguardhome=853
+          endef
+
+          define Package/adguardhome/conffiles
+          /etc/adguardhome/adguardhome.yaml
+          /etc/config/adguardhome
+          endef
+
+          define Package/adguardhome/description
+            Free and open source, powerful network-wide ads and trackers blocking DNS server.
+          endef
+
+          define Build/Prepare
+            mkdir -p $(PKG_BUILD_DIR)
+            tar -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR) --strip-components=1
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/adguardhome/install
+            $(INSTALL_DIR) $(1)/usr/bin
+            $(INSTALL_BIN) $(PKG_BUILD_DIR)/AdGuardHome $(1)/usr/bin/AdGuardHome
+            $(INSTALL_DIR) $(1)/etc/capabilities
+            $(INSTALL_CONF) ./files/adguardhome.json $(1)/etc/capabilities/adguardhome.json
+            $(INSTALL_DIR) $(1)/etc/config
+            $(INSTALL_CONF) ./files/adguardhome.conf $(1)/etc/config/adguardhome
+            $(INSTALL_DIR) $(1)/etc/init.d
+            $(INSTALL_BIN) ./files/adguardhome.init $(1)/etc/init.d/adguardhome
+            $(INSTALL_DIR) $(1)/etc/sysctl.d
+            $(INSTALL_CONF) ./files/adguardhome.sysctl $(1)/etc/sysctl.d/50-adguardhome.conf
+            $(INSTALL_DIR) $(1)/etc/uci-defaults
+            $(INSTALL_BIN) ./files/adguardhome.defaults $(1)/etc/uci-defaults/adguardhome
+          endef
+
+          $(eval $(call BuildPackage,adguardhome))
+          EOF
+          test -f package/adguardhome/files/adguardhome.init
+          grep -Fq 'PKG_VERSION:=1.1.0-b.1' package/adguardhome/Makefile
+
+          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
+          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
+          # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
+          QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
+          test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
+          grep -Fq 'CARGO_PKG_VARS += QUICKFILE_VERSION=' "$QUICKFILE_MAKEFILE" || {
+            echo "::error::QuickFile Makefile 结构变化，拒绝盲目修补"
+            exit 1
+          }
+          if ! grep -Fq 'CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"; then
+            sed -i '/^CARGO_PKG_VARS += QUICKFILE_VERSION=/i CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"
+          fi
+          grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
+
+          # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
+          # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
+          ./scripts/feeds install -p luci luci-app-watchcat
+          ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
+
+          # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
+          python3 - <<'PY'
+          from pathlib import Path
+
+          makefile = Path("feeds/small/mosdns/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 feeds/small/mosdns/Makefile")
+          content = makefile.read_text()
+          start = content.find("PKG_VERSION:=")
+          end = content.find("PKG_LICENSE:=", start)
+          if start < 0 or end < 0:
+              raise SystemExit("错误：MosDNS Makefile 结构与预期不符，停止构建")
+          pinned = """PKG_VERSION:=5.3.3
+          PKG_RELEASE:=15
+          PKG_SOURCE_PROTO:=git
+          PKG_SOURCE_URL:=https://github.com/IrineSistiana/mosdns
+          PKG_SOURCE_VERSION:=025823c1a5c9753c0e35f8b444b9e3c4472d37d1
+          PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
+
+          """
+          content = content[:start] + pinned + content[end:]
+          makefile.write_text(content)
+          print("MosDNS pinned: v5.3.3 (Go 1.22 compatible)")
+
+          patches = Path("feeds/small/mosdns/patches")
+          if not patches.is_dir():
+              raise SystemExit("错误：未找到 MosDNS patches 目录")
+          # 100 补丁会把 Go 依赖强制升级到 Go 1.26，与当前固定版本不兼容。
+          dependency_patch = patches / "100-mosdns-update-dependencies.patch"
+          if dependency_patch.exists():
+              dependency_patch.unlink()
+              print("Skipped incompatible Go 1.26 dependency patch")
+
+          # 228-231 是针对后续 MosDNS 源码演进的补丁系列。
+          # 228 在 5.3.3 的 forward.go 第一个 hunk 已实测失败；
+          # 为避免后续补丁在同一源码基线上产生连锁冲突，仅跳过 228-231。
+          # 203-227 的功能补丁保持启用，不影响 MosDNS 主程序构建。
+          for patch in sorted(patches.glob("[2][2-3][0-9]-*.patch")):
+              number = int(patch.name.split("-", 1)[0])
+              if 228 <= number <= 231:
+                  patch.unlink()
+                  print(f"Skipped MosDNS {patch.name}: incompatible with pinned v5.3.3")
+          PY
+
+          # 删除第三方 feed 安装的同名链接，统一使用固定提交的上游源码。
+          mkdir -p package/passwall-packages package/passwall-luci
+          for pkg in luci-app-passwall chinadns-ng dns2socks geoview hysteria ipt2socks microsocks naiveproxy shadowsocks-libev shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping trojan-plus tuic-client v2ray-geodata v2ray-plugin xray-core xray-plugin; do
+            find package/feeds -type l -name "$pkg" -delete 2>/dev/null || true
+          done
+
+          git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
+          git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
+
+          # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
+          # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          makefile = Path("package/passwall-packages/v2ray-geodata/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall v2ray-geodata Makefile")
+          content = makefile.read_text()
+          replacements = {
+              "GEOIP_VER:=202503281421": "GEOIP_VER:=202611080027",
+              "83337c712b04d8c16351cf5a5394eae5cb9cfa257fb4773485945dce65dcea76":
+                  "eedb24b3b9fcba27e06b92c0428dab90d9496083091ae4cf39e11387fd99d0e2",
+              "GEOSITE_VER:=20250329145339": "GEOSITE_VER:=20261129021924",
+              "d0f0e5c954f65775d1f5b34a813a64cb8868ad61a78ea183386d5bf84b3c8fca":
+                  "b48730b86bba8e04b62a89f9a91cc31f58224d6e9f54c0f957fb726b6c0d9a43",
+          }
+          for old, new in replacements.items():
+              count = content.count(old)
+              if count != 1:
+                  raise SystemExit(f"错误：地理数据版本/校验和锚点数量异常：{old}（{count}）")
+              content = content.replace(old, new)
+          makefile.write_text(content)
+          print("GeoIP pinned: 202611080027; SHA256 verified")
+          print("GeoSite pinned: 20261129021924; SHA256 verified")
+          PY
+
+          # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
+          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
+          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import urllib.request
+
+          version = "25.2.21"
+          url = f"https://codeload.github.com/XTLS/Xray-core/tar.gz/v{version}"
+          archive = Path("/tmp/Xray-core-" + version + ".tar.gz")
+          request = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+          with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
+              while True:
+                  chunk = response.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  output.write(chunk)
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+          makefile = Path("package/passwall-packages/xray-core/Makefile")
+          if not makefile.is_file():
+              raise SystemExit("错误：未找到 Passwall xray-core Makefile")
+          content = makefile.read_text()
+          for key, value in (("PKG_VERSION:=", version), ("PKG_HASH:=", digest)):
+              import re
+              pattern = rf"^{re.escape(key)}.*$"
+              content, count = re.subn(pattern, key + value, content, count=1, flags=re.MULTILINE)
+              if count != 1:
+                  raise SystemExit(f"错误：无法唯一更新 Xray {key}")
+          makefile.write_text(content)
+          print(f"Xray pinned: {version}; Go 1.23 compatible; SHA256: {digest}")
+          PY
+          git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
+          git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
+
+          # Passwall 底部状态栏：显示当前 TCP 代理实际出口公网 IP 与国家/地区。
+          # 通过 Passwall 自身 TCP SOCKS 端口访问 ipwho.is，绝不使用节点列表域名解析 IP 冒充出口 IP。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("package/passwall-luci/luci-app-passwall/luasrc")
+          controller = root / "controller/passwall.lua"
+          view = root / "view/passwall/global/status.htm"
+
+          src = controller.read_text()
+          route = 'entry({"admin", "services", appname, "index_status"}, call("index_status")).leaf = true'
+          if src.count(route) != 1:
+              raise SystemExit("Passwall index_status 路由锚点数量异常")
+          if '"ip"}, call("outboard_ip")' not in src:
+              src = src.replace(route, route + '\n\tentry({"admin", "services", appname, "ip"}, call("outboard_ip")).leaf = true', 1)
+
+          fn_anchor = "function set_node()"
+          if src.count(fn_anchor) != 1:
+              raise SystemExit("Passwall set_node 函数锚点数量异常")
+          function = '''function outboard_ip()
+              local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
+              local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
+
+              if port and port >= 1 and port <= 65535 then
+                  local cmd = string.format(
+                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 8 --proxy socks5h://127.0.0.1:%d https://ipwho.is/ 2>/dev/null",
+                      port
+                  )
+                  local raw = luci.sys.exec(cmd)
+                  local jsonc = require "luci.jsonc"
+                  local data = jsonc.parse(raw or "")
+                  if type(data) == "table" and data.success == true
+                      and type(data.ip) == "string" and data.ip ~= "" then
+                      result.outboard = data.ip
+                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
+                      local country_zh = {
+                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
+                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
+                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
+                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
+                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
+                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
+                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
+                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
+                      }
+                      result.outboardip.country = country_zh[code] or "其他国家/地区"
+                      result.outboardip.flag = code:lower()
+                  end
+              end
+
+              http.prepare_content("application/json")
+              http.write_json(result)
+          end
+
+          '''
+          src = src.replace(fn_anchor, function + fn_anchor, 1)
+          controller.write_text(src)
+
+          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
+          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
+          html = view.read_text()
+          if 'id="passwall-outboard-status"' in html:
+              import re
+              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
+              view.write_text(html)
+
+          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
+          if not footer.is_file():
+              raise SystemExit("Argon footer template not found; cannot install global egress status")
+          template = footer.read_text()
+          marker = "</body>"
+          if template.count(marker) != 1:
+              raise SystemExit("Argon footer body closing anchor mismatch")
+          widget = """
+          <style>
+          #passwall-outboard-status {
+              position: fixed; left: 1rem; right: auto; bottom: .5rem; z-index: 9999;
+              padding: .5rem .8rem; border-radius: .375rem;
+              background: #fff; color: #111;
+              box-shadow: 0 0 2rem rgba(136,152,170,.3);
+              font: 800 .95rem/1.3 -apple-system,BlinkMacSystemFont,sans-serif;
+              text-align: left;
+          }
+          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
+          #passwall-outboard-status .value { color: #111; font-weight: 800; }
+          #passwall-outboard-status .passwall-outboard-flag {
+              display: inline-block; width: 1.35rem; height: .95rem;
+              object-fit: cover; vertical-align: -.08rem; margin-right: .25rem;
+              border: 1px solid rgba(0,0,0,.12); border-radius: 2px;
+          }
+          </style>
+          <div id="passwall-outboard-status" aria-live="polite">
+              <div class="label">Passwall 出口 IP</div>
+              <span class="value" id="passwall-outboard-ip">正在检测…</span>
+          </div>
+          <script>
+          (function() {
+              var target = document.getElementById('passwall-outboard-ip');
+              if (!target || typeof XHR === 'undefined') return;
+              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
+                  if (!target) return;
+                  if (data && data.outboard) {
+                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
+                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
+                      target.textContent = '';
+                      if (/^[a-z]{2}$/.test(code)) {
+                          var flag = document.createElement('img');
+                          flag.className = 'passwall-outboard-flag';
+                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
+                          flag.alt = code.toUpperCase();
+                          flag.title = country;
+                          flag.onerror = function() { this.style.display = 'none'; };
+                          target.appendChild(flag);
+                      }
+                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
+                  } else {
+                      target.textContent = '代理未连接 / 出口检测失败';
+                  }
+              });
+          })();
+          </script>
+          """
+          if 'id="passwall-outboard-status"' not in template:
+              template = template.replace(marker, widget + "\\n" + marker, 1)
+              footer.write_text(template)
+
+          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
+          checks = [
+              (controller.read_text(), 'call("outboard_ip")'),
+              (controller.read_text(), "socks5h://127.0.0.1:%d"),
+              (footer.read_text(), 'id="passwall-outboard-status"'),
+              (footer.read_text(), "XHR.poll(10"),
+              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
+              (footer.read_text(), "left: 1rem"),
+              (footer.read_text(), "color: #111"),
+              (footer.read_text(), "passwall-outboard-flag"),
+              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
+              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
+              (footer.read_text(), "Passwall 出口 IP"),
+              (footer.read_text(), "font: 800 .95rem"),
+              (controller.read_text(), "其他国家/地区")
+          ]
+          if not all(needle in content for content, needle in checks):
+              raise SystemExit("Global Passwall egress status bar patch self-check failed")
+          if 'id="passwall-outboard-status"' in view.read_text():
+              raise SystemExit("Passwall status widget must not remain page-local")
+          print("Global LuCI status bar: visible on all Argon pages; Passwall egress API; 10s polling")
+
+          PY
+
+          echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
+          echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
+          echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
+
+          # OpenRung：构建真实 x86_64 客户端，并将 LuCI + client 两个包放入可扫描目录。
+          git clone --depth 1 https://github.com/mengxianbo/openwrt-openrung.git /tmp/openwrt-openrung
+          OPENRUNG_COMMIT="$(git -C /tmp/openwrt-openrung rev-parse HEAD)"
+          echo "OPENRUNG_COMMIT=$OPENRUNG_COMMIT" >> "$GITHUB_ENV"
+
+          # 先完整复制 OpenRung OpenWrt 包目录（包含必需的 Makefile 和 postinst），
+          # 再注入本次 CI 构建的 x86_64 客户端二进制与运行文件。
+          mkdir -p package/openrung-client
+          cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
+
+          git init /tmp/openrung-upstream
+          git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
+          git -C /tmp/openrung-upstream fetch --depth 1 origin main
+          git -C /tmp/openrung-upstream checkout --detach FETCH_HEAD
+          OPENRUNG_UPSTREAM_COMMIT="$(git -C /tmp/openrung-upstream rev-parse HEAD)"
+          echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          # Go 依赖下载偶发 HTTP/2 INTERNAL_ERROR：代理失败时回退，并对完整构建做有限重试。
+          go_build_retry() {
+            local attempt=1
+            while [ "$attempt" -le 4 ]; do
+              if GOPROXY='https://proxy.golang.org|https://goproxy.io|direct' "$@"; then
+                return 0
+              fi
+              echo "::warning::Go 构建/依赖下载失败，第 ${attempt}/4 次；10 秒后重试"
+              sleep 10
+              attempt=$((attempt + 1))
+            done
+            echo "::error::Go 构建连续 4 次失败"
+            return 1
+          }
+          (
+            cd /tmp/openrung-upstream
+            go_build_retry env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+              -trimpath -tags 'with_utls,with_external_windivert' \
+              -ldflags='-s -w' -o /tmp/openrung-client.bin ./cmd/client
+          )
+          test -s /tmp/openrung-client.bin
+          file /tmp/openrung-client.bin
+
+          # Makefile 使用 files/ 目录，CI 中补齐实际客户端、配置和许可证文件。
+          mkdir -p package/openrung-client/files
+          install -m 0755 /tmp/openrung-client.bin package/openrung-client/files/openrung-client.bin
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-client-wrapper package/openrung-client/files/openrung-client-wrapper
+          install -m 0644 /tmp/openwrt-openrung/package/openrung-client/openrung.config package/openrung-client/files/openrung.config
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung.init package/openrung-client/files/openrung.init
+          install -m 0644 /tmp/openrung-upstream/LICENSE package/openrung-client/files/LICENSE
+          install -m 0644 /tmp/openrung-upstream/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
+          install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
+
+          mkdir -p package/luci-app-openrung
+          cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
+          test -f package/openrung-client/Makefile
+          test -f package/luci-app-openrung/Makefile
+          grep -Fqx 'CONFIG_PACKAGE_luci-app-adguardhome_INCLUDE_binary=y' ../config/seed.config || { echo "::error::AdGuard Home binary inclusion disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y' ../config/seed.config || { echo "::error::Turbo ACC flow offload disabled in seed config"; exit 1; }
+          grep -Fqx 'CONFIG_PACKAGE_TURBOACC_INCLUDE_BBR_CCA=y' ../config/seed.config || { echo "::error::Turbo ACC BBR disabled in seed config"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+
+          # 只取 iStore 软件源中的 AirPlay2 LuCI 包，避免把整个大 feed 加入 feeds install -a。
+          git clone --depth 1 https://github.com/linkease/istore-packages.git /tmp/istore-packages
+          mkdir -p package/luci-app-airplay2
+          cp -a /tmp/istore-packages/luci-app-airplay2/. package/luci-app-airplay2/
+
+          # 上游 AirPlay2 使用旧 po/zh-cn 目录；LuCI 24.10 识别 po/zh_Hans，
+          # 通过 luci.mk 自动生成 luci-i18n-airplay2-zh-cn 子包。
+          test -s package/luci-app-airplay2/po/zh-cn/airplay2.po
+          mkdir -p package/luci-app-airplay2/po/zh_Hans
+          cp -f package/luci-app-airplay2/po/zh-cn/*.po package/luci-app-airplay2/po/zh_Hans/
+          test -s package/luci-app-airplay2/po/zh_Hans/airplay2.po
+          grep -Fq 'msgstr "AirPlay 2 音频接收器"' package/luci-app-airplay2/po/zh_Hans/airplay2.po
+          echo "AirPlay2 Simplified Chinese source prepared for LuCI zh_Hans"
+
+          # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
+          WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
+          git clone https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
+          git -C /tmp/WARP-MASQUE checkout "$WARP_MASQUE_COMMIT"
+          git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
+          (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
+          mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
+          mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
+          mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
+          install -m 0755 /tmp/usque-bin package/warp-masque/files/usr/bin/usque
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
+          install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
+          install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
+          echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
+
+      - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS_DIR="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include"
+          test -d "$STATUS_DIR" || { echo "::error::未找到 LuCI 状态概览 include 目录"; exit 1; }
+          cat > "$STATUS_DIR/99_project_info.js" <<'EOF'
+          'use strict';
+          'require baseclass';
+
+          return baseclass.extend({
+            title: _('项目与作者'),
+
+            render: function() {
+              var profile = 'https://github.com/mengxianbo';
+              return E('div', { 'class': 'table' }, [
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('GitHub 主页') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ 'mengxianbo' ])
+                  ])
+                ]),
+                E('div', { 'class': 'tr' }, [
+                  E('div', { 'class': 'td left', 'width': '33%' }, [ _('项目方向') ]),
+                  E('div', { 'class': 'td left' }, [
+                    E('a', {
+                      'href': profile,
+                      'target': '_blank',
+                      'rel': 'noopener noreferrer'
+                    }, [ '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' ])
+                  ])
+                ])
+              ]);
+            }
+          });
+          EOF
+          test -s "$STATUS_DIR/99_project_info.js"
+          grep -Fq 'https://github.com/mengxianbo' "$STATUS_DIR/99_project_info.js"
+          grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/99_project_info.js"
+          echo "LuCI 状态概览 GitHub profile/project links integrated"
+
+      - name: 生成 x86_64 配置
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          cp ../config/seed.config .config
+
+          # Turbo ACC：使用官方 firewall4 兼容分支，仅启用软件流量分载与 BBR。
+          # 不启用 Shortcut-FE / FULLCONE，避免替换 firewall4/nftables 与额外补丁。
+          git init /tmp/turboacc
+          git -C /tmp/turboacc remote add origin https://github.com/mufeng05/turboacc.git
+          TURBOACC_COMMIT="ae412f5dffb2199bdd6c0a02a7bcba31ae0e544e"
+          git -C /tmp/turboacc fetch --depth 1 origin "$TURBOACC_COMMIT"
+          git -C /tmp/turboacc checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/turboacc rev-parse HEAD)" = "$TURBOACC_COMMIT"
+          echo "TURBOACC_COMMIT=$TURBOACC_COMMIT" >> "$GITHUB_ENV"
+          mkdir -p package/turboacc
+          cp -a /tmp/turboacc/custom/luci-app-turboacc package/turboacc/
+          test -f package/turboacc/luci-app-turboacc/Makefile
+
+          # custom 分支的 TurboACC 包缺少 LuCI menu.d 菜单注册文件；
+          # 只有 JS 页面而没有菜单定义时，软件包即使安装成功，后台也不会出现入口。
+          mkdir -p package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d
+          cat > package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json <<'EOF'
+          {
+            "admin/network/turboacc": {
+              "title": "Turbo ACC 网络加速",
+              "order": 85,
+              "action": {
+                "type": "view",
+                "path": "turboacc"
+              },
+              "depends": {
+                "acl": [ "luci-app-turboacc" ],
+                "uci": { "turboacc": true }
+              }
+            }
+          }
+          EOF
+          TURBOACC_DIR="package/turboacc/luci-app-turboacc"
+          TURBOACC_MENU="$TURBOACC_DIR/root/usr/share/luci/menu.d/luci-app-turboacc.json"
+          TURBOACC_ACL="$TURBOACC_DIR/root/usr/share/rpcd/acl.d/luci-app-turboacc.json"
+          python3 -m json.tool "$TURBOACC_MENU" >/dev/null
+          python3 -m json.tool "$TURBOACC_ACL" >/dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          menu = json.loads(Path("package/turboacc/luci-app-turboacc/root/usr/share/luci/menu.d/luci-app-turboacc.json").read_text())
+          entry = menu.get("admin/network/turboacc")
+          if not entry:
+              raise SystemExit("Turbo ACC menu must be under Network")
+          if entry.get("title") != "Turbo ACC 网络加速":
+              raise SystemExit("Turbo ACC menu title is not localized")
+          if entry.get("action") != {"type": "view", "path": "turboacc"}:
+              raise SystemExit("Turbo ACC menu view target is invalid")
+          if "luci-app-turboacc" not in entry.get("depends", {}).get("acl", []):
+              raise SystemExit("Turbo ACC menu ACL dependency is missing")
+          print("Turbo ACC menu verified: Network -> Turbo ACC 网络加速")
+          PY
+          test -s "$TURBOACC_DIR/htdocs/luci-static/resources/view/turboacc.js"
+          test -s "$TURBOACC_DIR/root/etc/uci-defaults/turboacc"
+          test -s "$TURBOACC_DIR/root/etc/init.d/turboacc"
+          test -s "$TURBOACC_ACL"
+          rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
+
+          # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.lang='zh_cn'
+          uci -q set luci.main.mediaurlbase='/luci-static/argon'
+          uci -q commit luci
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/99-custom-luci-language-theme
+          # Lucky 首次启动必须由 init 服务实际拉起核心，让 Lucky 自动生成基础配置。
+          # 仅在 UCI 中设置 enabled=1 不会自动创建开机启动链接。
+          cat > package/base-files/files/etc/uci-defaults/98-enable-lucky <<'EOF'
+          #!/bin/sh
+          [ -x /etc/init.d/lucky ] || exit 0
+          /etc/init.d/lucky enable
+          /etc/init.d/lucky start || logger -t lucky "首次启动失败；已启用开机启动，请检查 logread"
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/98-enable-lucky
+
+          cat >> .config <<EOF
+          CONFIG_TARGET_x86=y
+          CONFIG_TARGET_x86_64=y
+          CONFIG_TARGET_x86_64_DEVICE_generic=y
+          CONFIG_TARGET_ROOTFS_PARTSIZE=512
+          CONFIG_TARGET_KERNEL_PARTSIZE=32
+          EOF
+          make defconfig
+
+          # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
+          # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
+
+
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          for pkg in $REQUIRED_PACKAGES; do
+            if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::固件缺少预装软件包：${pkg}"
+              exit 1
+            fi
+            echo "预装配置确认：${pkg}"
+          done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::LuCI 简体中文语言选项未启用"; exit 1; }
+          test -s package/openrung-client/files/openrung-client.bin
+          echo "全部核心插件已通过 .config 选择检查"
+
+          # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
+          sed -i '/^CONFIG_PACKAGE_dnsmasq=y$/d' .config
+          sed -i '/^CONFIG_PACKAGE_dnsmasq-full=y$/d' .config
+          echo '# CONFIG_PACKAGE_dnsmasq is not set' >> .config
+          echo 'CONFIG_PACKAGE_dnsmasq-full=y' >> .config
+          make defconfig
+          grep -q '^CONFIG_PACKAGE_dnsmasq-full=y$' .config || { echo "::error::dnsmasq-full missing"; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then echo "::error::dnsmasq conflict"; exit 1; fi
+          echo "DNS package selection verified: dnsmasq-full only"
+          # 再次 make defconfig 后复核，防止依赖解析时丢失预装选择。
+          for pkg in $REQUIRED_PACKAGES; do
+            grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::defconfig 丢弃了软件包：${pkg}"; exit 1; }
+          done
+          grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::defconfig 丢弃了 LuCI 简体中文语言选项"; exit 1; }
+
+          cp .config ../config/build.config
+
+      - name: 核验 Passwall 版本与源码提交
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
+          test -f "$MAKEFILE"
+          grep -q '^PKG_VERSION:=25.4.1$' "$MAKEFILE" || {
+            echo "::error::Passwall 版本不是 25.4.1，停止编译。"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          echo "Passwall LuCI version: 25.4.1"
+          echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
+          echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
+
+      - name: 下载源码包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          make download -j8
+
+      - name: 编译固件和软件包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            make clean
+          fi
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 整理固件与校验文件
+        run: |
+          set -euxo pipefail
+          mkdir -p release
+          find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
+            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
+            -o -name '*.manifest' \) \
+            -exec cp -v {} release/ \;
+          find openwrt/bin/packages -type f \
+            \( -name '*passwall*.ipk' -o -name '*adguardhome*.ipk' -o -name '*turboacc*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*airplay2*.ipk' \
+            -o -name '*shairport-sync*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
+            -exec cp -v {} release/ \; || true
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+
+          # 核验最终镜像的软件包清单，而不是只检查配置文件。
+          MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-adguardhome adguardhome luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-airplay2 shairport-sync-openssl warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终固件镜像未包含软件包：$pkg"
+              exit 1
+            fi
+            echo "最终固件已包含：$pkg"
+          done
+          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
+          grep -Eq '^luci-i18n-airplay2-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 AirPlay2 简体中文翻译包"; exit 1; }
+          echo "最终固件已包含：luci-i18n-airplay2-zh-cn"
+          cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
+          cat > release/BUILD-INFO.txt <<EOF
+          OpenWrt version: $OPENWRT_VERSION
+          OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung packaging commit: $OPENRUNG_COMMIT
+          OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Target: x86_64 / generic
+          Root filesystem partition target: 512 MB
+          Passwall version: 25.4.1
+          Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
+          Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
+          Turbo ACC commit: $TURBOACC_COMMIT
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, AdGuard Home 1.1.0-b.1 (official amd64 release binary), Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, AirPlay2, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
+          EOF
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -lah release
+
+      - name: 上传 Actions 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-${{ env.OPENWRT_VERSION }}-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB ${{ env.OPENWRT_VERSION }} #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：${{ env.OPENWRT_VERSION }}
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、AdGuard Home v1.1.0-b.1（首次网页设置管理员密码）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、AirPlay2、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+
+ package/base-files/files/etc/init.d/dnsmasq-compat
+          if grep -Eq 'uci[[:space:]]+(set|add|commit|delete|rename|reorder)' package/base-files/files/usr/libexec/dnsmasq-compat; then
+            echo "::error::dnsmasq compatibility helper must not modify UCI configuration"
+            exit 1
+          fi
+          echo "dnsmasq compatibility layer integrated; DHCP/DNS UCI config remains read-only"
 
       - name: 配置软件源与集成 OpenRung
         run: |

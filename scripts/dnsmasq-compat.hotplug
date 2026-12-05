@@ -1,0 +1,9 @@
+#!/bin/sh
+[ "${ACTION:-}" = "ifup" ] || exit 0
+[ -x /usr/libexec/dnsmasq-compat ] || exit 0
+(
+ sleep 2
+ /usr/libexec/dnsmasq-compat recover
+ /usr/libexec/dnsmasq-compat diagnose
+) >/dev/null 2>&1 &
+exit 0

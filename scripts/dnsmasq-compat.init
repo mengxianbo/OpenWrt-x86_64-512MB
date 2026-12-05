@@ -1,0 +1,8 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt 24.10.3 dnsmasq init uses START=19; run preflight immediately before it.
+START=18
+STOP=20
+start() {
+ [ -x /usr/libexec/dnsmasq-compat ] || return 0
+ /usr/libexec/dnsmasq-compat preflight
+}
