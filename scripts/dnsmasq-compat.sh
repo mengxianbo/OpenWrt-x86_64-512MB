@@ -110,6 +110,58 @@ dns_health() {
     nslookup localhost 127.0.0.1 >/dev/null 2>&1
 }
 
+diagnose() {
+    if dns_health; then
+        log "本机 127.0.0.1:53 DNS 响应正常"
+    else
+        rc=$?
+        if [ "$rc" = "2" ]; then
+            log "跳过默认 53 端口检测：DNS 已禁用或使用自定义端口"
+            return 0
+        fi
+        log "本机 127.0.0.1:53 DNS 响应异常"
+        return 1
+    fi
+
+    if [ -r /lib/functions/network.sh ]; then
+        . /lib/functions/network.sh
+        lan_addr=""
+        network_get_ipaddr lan_addr lan 2>/dev/null || true
+        if [ -n "$lan_addr" ]; then
+            if nslookup localhost "$lan_addr" >/dev/null 2>&1; then
+                log "LAN 地址 $lan_addr DNS 响应正常"
+            else
+                log "LAN 地址 $lan_addr DNS 响应异常"
+            fi
+        else
+            log "LAN 尚无 IPv4 地址，跳过 LAN 地址 DNS 检测"
+        fi
+        lan6_addr=""
+        network_get_ipaddr6 lan6_addr lan 2>/dev/null || true
+        if [ -n "$lan6_addr" ]; then
+            if nslookup localhost "$lan6_addr" >/dev/null 2>&1; then
+                log "LAN IPv6 地址 DNS 响应正常"
+            else
+                log "LAN IPv6 地址 DNS 响应异常"
+            fi
+        else
+            log "LAN 尚无 IPv6 地址，跳过 LAN IPv6 DNS 检测"
+        fi
+    fi
+
+    if nslookup -type=A openwrt.org 127.0.0.1 >/dev/null 2>&1; then
+        log "上游 DNS IPv4 (A) 查询正常"
+    else
+        log "上游 DNS IPv4 (A) 查询失败；不因此重启 dnsmasq，避免把 WAN 故障误判为服务故障"
+    fi
+    if nslookup -type=AAAA openwrt.org 127.0.0.1 >/dev/null 2>&1; then
+        log "上游 DNS IPv6 (AAAA) 查询正常"
+    else
+        log "上游 DNS IPv6 (AAAA) 查询失败或当前网络未提供 IPv6"
+    fi
+    return 0
+}
+
 recover() {
     [ "$(dns_health; echo $?)" = "0" ] && return 0
     health_rc="$(dns_health; echo $?)"
@@ -138,6 +190,7 @@ case "${1:-preflight}" in
     detect) detect_env ;;
     preflight) preflight ;;
     health) dns_health ;;
+    diagnose) diagnose ;;
     recover) recover ;;
     *) echo "Usage: $0 {detect|preflight|health|recover}" >&2; exit 2 ;;
 esac

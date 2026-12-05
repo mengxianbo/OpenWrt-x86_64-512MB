@@ -46,7 +46,7 @@
 
 - 启动前识别实体机、PVE/QEMU/KVM、VMware、VirtualBox、Hyper-V、Xen，以及 LXC/Docker/Podman 容器；识别结果写入临时文件 `/tmp/dnsmasq-env`。
 - 仅在 DHCP 配置文件缺失/损坏或 dnsmasq UCI 配置段完全缺失时，恢复 ROM 默认配置或补建最小默认配置；已有有效配置、上游 DNS、监听端口、DHCP 地址池和接口绑定均不主动覆盖。
-- 在原生 dnsmasq 启动前执行预检；接口上线后对默认 53 端口的本机 localhost DNS 做健康检测，失败时通过原生 `/etc/init.d/dnsmasq` 请求恢复，并限制重复恢复频率。
+- 在原生 dnsmasq 启动前执行预检；接口上线后检测本机、LAN IPv4/IPv6 地址，以及上游 A/AAAA DNS 查询。仅本机服务探测失败时才通过原生 `/etc/init.d/dnsmasq` 请求恢复，并限制重复恢复频率；上游故障只记录、不重启服务。
 - dnsmasq 仍由 OpenWrt 原生 procd/init 管理；兼容层不启动第二个 DNS 进程、不修改 Passwall 规则、不接管 OpenRung 代理端口。
 - 自定义 DNS 端口或主动禁用 DNS 服务时跳过本机 53 端口探测，不擅自更改用户设置。
 
