@@ -857,11 +857,11 @@ jobs:
             "etc/init.d/dnsmasq-compat" \
             "etc/uci-defaults/94-dnsmasq-compat" \
             "etc/hotplug.d/iface/95-dnsmasq-compat"; do
-            if ! grep -Eq "(^|/)\${required_path}$" /tmp/rootfs-file-list.txt; then
-              echo "::error::LXC rootfs 缺少 dnsmasq 兼容文件：\${required_path}"
+            if ! grep -Eq "(^|/)${required_path}$" /tmp/rootfs-file-list.txt; then
+              echo "::error::LXC rootfs 缺少 dnsmasq 兼容文件：${required_path}"
               exit 1
             fi
-            echo "LXC rootfs 已包含：\${required_path}"
+            echo "LXC rootfs 已包含：${required_path}"
           done
           echo "IMG 与 LXC rootfs 均已生成并通过完整性检查"
 
