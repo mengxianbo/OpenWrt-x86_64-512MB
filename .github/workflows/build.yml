@@ -83,7 +83,9 @@ jobs:
           sh -n package/base-files/files/etc/init.d/dnsmasq-compat
           sh -n package/base-files/files/etc/uci-defaults/94-dnsmasq-compat
           sh -n package/base-files/files/etc/hotplug.d/iface/95-dnsmasq-compat
-          grep -q '^START=19      - name: 配置软件源与集成 OpenRung
+          echo "dnsmasq compatibility integration syntax checks passed"
+
+      - name: 配置软件源与集成 OpenRung
         run: |
           set -euxo pipefail
           cd openwrt
