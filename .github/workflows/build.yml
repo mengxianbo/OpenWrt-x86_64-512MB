@@ -39,7 +39,6 @@ jobs:
     timeout-minutes: 360
     env:
       OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
-      ROOTFS_PARTSIZE: "512"
 
     steps:
       - name: 检出当前仓库配置与修复脚本
@@ -875,16 +874,41 @@ jobs:
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             make clean
           fi
-          make -j$(nproc) || make -j1 V=s
+          mkdir -p ../diagnostics
+          {
+            echo "===== BUILD START ====="
+            date -u
+            nproc
+            free -h
+            df -h
+          } | tee ../diagnostics/build-environment.txt
+          # 保留并行编译与串行详细回退；将两次输出分别写入文件，便于失败后定位具体软件包。
+          make -j"$(nproc)" 2>&1 | tee ../diagnostics/build-parallel.log || {
+            echo "::warning::并行编译失败，开始串行详细编译并保存完整日志"
+            make -j1 V=s 2>&1 | tee ../diagnostics/build-serial.log
+          }
+          {
+            echo "===== BUILD END ====="
+            date -u
+            free -h
+            df -h
+          } | tee ../diagnostics/build-after.txt
+
+      - name: 保存编译诊断日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-build-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: 整理固件与校验文件
         run: |
           set -euxo pipefail
           mkdir -p release
           find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
-            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
-            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
-            -o -name '*.manifest' \) \
+            \\( -name '*combined*.img.gz' \\\n            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \\\n            -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
             \( -name '*passwall*.apk' -o -name '*turboacc*.apk' \
@@ -894,14 +918,6 @@ jobs:
             -o -name '*wechatpush*.apk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
-
-          # 为 PVE LXC 提供固定文件名；内容与本次构建的 OpenWrt rootfs tarball 完全一致。
-          ROOTFS_ARCHIVE="$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)"
-          test -n "$ROOTFS_ARCHIVE" || { echo "::error::未生成 LXC rootfs tar.gz"; exit 1; }
-          cp -f "$ROOTFS_ARCHIVE" release/openwrt.rootfs.tar.gz
-          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/95-standard-openwrt-firewall'
-          tar -tzf release/openwrt.rootfs.tar.gz | grep -q 'etc/uci-defaults/93-dnsmasq-system-upstream'
-          echo "LXC rootfs archive verified: standard stateful firewall, LAN-to-WAN, WAN NAT, unsolicited inbound blocked"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
@@ -935,7 +951,6 @@ jobs:
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           WAN input/forward REJECT except router-local management from 0.0.0.0/0; output ACCEPT; WAN masquerade and MTU fix; LAN input/output/forward ACCEPT; LAN-to-WAN forwarding; stateful return traffic allowed
-          LXC rootfs archive: openwrt.rootfs.tar.gz
           Passwall version: 25.4.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
