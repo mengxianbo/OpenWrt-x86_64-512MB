@@ -1,0 +1,9 @@
+#!/bin/sh
+# Interface-up recovery only; native dnsmasq/procd remains the process owner.
+[ "${ACTION:-}" = "ifup" ] || exit 0
+[ -x /usr/libexec/dnsmasq-compat ] || exit 0
+(
+    sleep 2
+    /usr/libexec/dnsmasq-compat recover
+) >/dev/null 2>&1 &
+exit 0

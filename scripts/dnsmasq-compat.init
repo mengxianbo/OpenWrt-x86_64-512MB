@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# Run before the native dnsmasq service (normally START=60).
+START=59
+STOP=20
+
+start() {
+    [ -x /usr/libexec/dnsmasq-compat ] || return 0
+    /usr/libexec/dnsmasq-compat preflight
+}

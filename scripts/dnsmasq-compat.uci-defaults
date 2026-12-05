@@ -1,0 +1,10 @@
+#!/bin/sh
+# Enable the one-shot preflight before native dnsmasq on first boot.
+[ -x /usr/libexec/dnsmasq-compat ] || exit 0
+/usr/libexec/dnsmasq-compat preflight || true
+/etc/init.d/dnsmasq-compat enable 2>/dev/null || {
+    mkdir -p /etc/rc.d
+    ln -sf ../init.d/dnsmasq-compat /etc/rc.d/S59dnsmasq-compat
+}
+rm -f "$0"
+exit 0
