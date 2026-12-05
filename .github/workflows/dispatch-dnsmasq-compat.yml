@@ -1,0 +1,28 @@
+name: 触发 OpenWrt 24.10.3 dnsmasq 兼容版构建
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/dispatch-dnsmasq-compat.yml"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 通过 GitHub Actions API 启动兼容版构建分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run build.yml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref dnsmasq-compat-24.10.3 \
+            -f openwrt_version=v24.10.3 \
+            -f clean_build=false \
+            -f publish_release=true
+          echo "已提交 OpenWrt 24.10.3 dnsmasq 兼容版构建请求"
