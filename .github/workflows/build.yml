@@ -883,7 +883,28 @@ jobs:
           ROOTFS_FILE="$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)"
           test -n "$IMG_FILE" || { echo "::error::未生成 x86_64 IMG 镜像"; exit 1; }
           test -n "$ROOTFS_FILE" || { echo "::error::未生成 LXC rootfs.tar.gz，禁止发布不完整固件"; exit 1; }
-          gzip -t "$IMG_FILE"
+          # OpenWrt x86 combined IMG 在 gzip 数据流后会附加 sysupgrade 元数据。
+          # gzip -t 会因此返回 2（decompression OK, trailing garbage ignored），并非镜像损坏。
+          # 用 Python zlib 校验完整 gzip 数据流的 CRC/长度，同时允许并报告尾随元数据。
+          python3 - "$IMG_FILE" <<'PY'
+          import sys
+          import zlib
+          from pathlib import Path
+
+          image = Path(sys.argv[1])
+          decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          total = 0
+          with image.open("rb") as stream:
+              while chunk := stream.read(1024 * 1024):
+                  if decoder.eof:
+                      # 已结束的 gzip 数据流之后是 OpenWrt 附加的镜像元数据。
+                      break
+                  data = decoder.decompress(chunk)
+                  total += len(data)
+          if not decoder.eof:
+              raise SystemExit("IMG gzip 数据流不完整或 CRC/长度校验失败")
+          print(f"IMG gzip 数据流校验通过：解压 {total} bytes；OpenWrt 尾随元数据已允许保留")
+          PY
           tar -tzf "$ROOTFS_FILE" >/tmp/rootfs-file-list.txt
           for required_path in \
             "usr/libexec/dnsmasq-compat" \
