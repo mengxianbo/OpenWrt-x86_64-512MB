@@ -11,8 +11,8 @@ PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_MIRROR_HASH:=skip
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
-PKG_LICENSE:=GPL-2.0-or-later
-PKG_LICENSE_FILES:=COPYING
+PKG_LICENSE:=LicenseRef-3proxy
+PKG_LICENSE_FILES:=copying
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -41,7 +41,7 @@ define Package/3proxy/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/3proxy $(1)/usr/bin/3proxy
 	$(INSTALL_DIR) $(1)/usr/share/licenses/3proxy
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/COPYING $(1)/usr/share/licenses/3proxy/COPYING
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/copying $(1)/usr/share/licenses/3proxy/COPYING
 endef
 
 $(eval $(call BuildPackage,3proxy))
