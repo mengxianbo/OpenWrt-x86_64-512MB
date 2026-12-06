@@ -12,7 +12,7 @@ define Package/luci-app-auth-proxy
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=公网认证代理管理
-  DEPENDS:=+3proxy +cloudflared +luci-base +rpcd
+  DEPENDS:=+3proxy +cloudflared +luci-base +luci-compat +rpcd
 endef
 
 define Package/luci-app-auth-proxy/description
