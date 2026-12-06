@@ -419,10 +419,10 @@ jobs:
 
           # OpenRung：直接集成指定正式 Release 的已验收 IPK，不再跟随 upstream/main 临时编译。
           # Release 对应：OpenWrt 24.10.3 x86_64 / SO_MARK=0x4f52。
-          OPENRUNG_RELEASE_TAG="openrung-openwrt-24.10.3-x86_64-v1.2.5+9240c6aa.13af89a2"
-          OPENRUNG_PACKAGE_COMMIT="13af89a281802735c9a73bc8244289835e20828e"
-          OPENRUNG_UPSTREAM_COMMIT="9240c6aa1224dc39f998dbcd45a8f7974b1973c1"
-          OPENRUNG_VERSION="1.2.5+9240c6aa.13af89a2"
+          OPENRUNG_RELEASE_TAG="openrung-openwrt-24.10.3-x86_64-v1.2.6+515"
+          OPENRUNG_PACKAGE_COMMIT="4421fa857e03241f4db123431c282c0babb8acd3"
+          OPENRUNG_UPSTREAM_COMMIT="not-published-in-release-metadata"
+          OPENRUNG_VERSION="1.2.6+515"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
@@ -651,8 +651,8 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # LuCI 内网 HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
-          # 仅调整 Nginx LAN 虚拟主机，不开放 WAN 访问，不启用 uhttpd。
+          # LuCI HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
+          # Nginx LuCI locations 明确允许全部 IPv4 / IPv6 来源；不改动防火墙规则或 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
           cat > package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect <<'EOF'
           #!/bin/sh
@@ -671,6 +671,39 @@ jobs:
           grep -Fq "uci -q delete nginx._redirect2ssl" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
+
+          # Nginx access whitelist: explicitly allow every IPv4 and IPv6 address
+          # at each LuCI endpoint, overriding any inherited server-level allow/deny ACL.
+          NGINX_LUCI_LOCATIONS="feeds/packages/net/nginx/files-luci-support/luci.locations"
+          test -s "$NGINX_LUCI_LOCATIONS" || {
+            echo "::error::未找到 nginx-mod-luci 的 luci.locations"
+            exit 1
+          }
+          python3 - "$NGINX_LUCI_LOCATIONS" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          content = path.read_text()
+          pattern = re.compile(r"(^[ \\t]*location\\b[^\\n]*\\{\\n)", re.M)
+          matches = list(pattern.finditer(content))
+          if len(matches) != 4:
+              raise SystemExit(f"Nginx LuCI location 数量异常：预期 4，实际 {len(matches)}")
+          rules = "        allow 0.0.0.0/0;\\n        allow ::/0;\\n"
+          for match in reversed(matches):
+              start = match.end()
+              following = content[start:start + 256]
+              if "allow 0.0.0.0/0;" in following and "allow ::/0;" in following:
+                  continue
+              content = content[:start] + rules + content[start:]
+          if content.count("allow 0.0.0.0/0;") != 4 or content.count("allow ::/0;") != 4:
+              raise SystemExit("Nginx IPv4/IPv6 全地址白名单校验失败")
+          path.write_text(content)
+          print("Nginx LuCI ACL verified: IPv4 0.0.0.0/0 + IPv6 ::/0 on all 4 locations")
+          PY
+          grep -cF "allow 0.0.0.0/0;" "$NGINX_LUCI_LOCATIONS" | grep -Fx 4
+          grep -cF "allow ::/0;" "$NGINX_LUCI_LOCATIONS" | grep -Fx 4
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
