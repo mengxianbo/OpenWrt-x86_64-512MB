@@ -52,6 +52,20 @@
 
 该机制提供环境识别和保守恢复能力；它不会将所有虚拟化平台的网卡/桥接配置强行统一，网络接口和地址仍由 netifd 与用户现有网络配置管理。
 
+## 公网认证代理（HTTP + SOCKS5）
+
+固件集成独立 LuCI 插件「服务 → 公网认证代理」，基于 3proxy 1.0.5，提供多账号用户名/密码认证，并支持公网 IPv4 与 Cloudflare Tunnel 双入口。
+
+- 默认关闭服务和公网防火墙入口；必须先在 LuCI 中创建账号，密码至少 12 位。
+- HTTP 代理与 SOCKS5 可分别启用、设置端口；所有服务均要求账号密码认证。
+- 公网 IPv4 入口强制使用 TLS，需配置与代理域名匹配的证书和私钥；HTTP 客户端使用 HTTPS Proxy。公网 SOCKS5 使用 TLS 包装，客户端必须支持 SOCKS5-over-TLS。
+- Cloudflare Tunnel 通过本机回环地址接入，不开放 WAN 端口。Cloudflare Zero Trust 远程托管 Tunnel 需要配置两个 TCP Public Hostname：HTTP 指向 `tcp://127.0.0.1:13128`，SOCKS5 指向 `tcp://127.0.0.1:11080`。
+- 外部客户端需安装 `cloudflared` 并运行 `cloudflared access tcp --hostname 代理域名 --url 127.0.0.1:本地端口`，然后将 HTTP/SOCKS5 客户端指向对应的本地端口；Cloudflare Access 与代理账号密码为两层独立认证。
+- 代理 ACL 默认拒绝访问回环、私有网段、链路本地和唯一本地 IPv6 地址，避免把公网代理变成访问内网的跳板。
+- 如果 OpenWrt 位于爱快 LAN 后方，公网 IPv4 入口还需要在爱快上把代理 TCP 端口转发到 OpenWrt；Cloudflare Tunnel 使用出站连接，不需要开放入站端口。
+
+**说明：** 这是供远程客户端显式配置使用的认证转发代理（forward proxy），不是远端设备无感知的透明拦截。远端设备若要无感知接管流量，需要另行部署 VPN/客户端路由方案。
+
 ## 编译方式
 
 1. 打开本仓库的 **Actions**。
