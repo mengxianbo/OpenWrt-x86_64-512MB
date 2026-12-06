@@ -46,7 +46,6 @@ cert.rmempty = false
 local key = s:option(Value, "tls_key", translate("公网 TLS 私钥路径"))
 key.default = "/etc/ssl/auth-proxy/server.key"
 key.rmempty = false
-key.password = true
 key.description = translate("证书需匹配你的代理域名，并包含 SAN；请将私钥文件权限设为 600。未配置有效证书时，公网入口不会开放。")
 
 local max = s:option(Value, "maxconn", translate("最大并发连接数"))
