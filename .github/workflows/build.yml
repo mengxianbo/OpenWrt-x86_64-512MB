@@ -686,11 +686,11 @@ jobs:
 
           path = Path(sys.argv[1])
           content = path.read_text()
-          pattern = re.compile(r"(^[ \\t]*location\\b[^\\n]*\\{\\n)", re.M)
+          pattern = re.compile(r"(^[ \t]*location[^\n]*\{\n)", re.M)
           matches = list(pattern.finditer(content))
           if len(matches) != 4:
               raise SystemExit(f"Nginx LuCI location 数量异常：预期 4，实际 {len(matches)}")
-          rules = "        allow 0.0.0.0/0;\\n        allow ::/0;\\n"
+          rules = "        allow 0.0.0.0/0;\n        allow ::/0;\n"
           for match in reversed(matches):
               start = match.end()
               following = content[start:start + 256]
