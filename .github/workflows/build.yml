@@ -123,8 +123,9 @@ jobs:
             rm -rf "feeds/packages/net/$pkg"
           done
           rm -rf feeds/luci/applications/luci-app-passwall
+          test -f feeds/packages/net/cloudflared/Makefile || { echo "::error::OpenWrt packages feed 缺少 cloudflared"; exit 1; }
           ./scripts/feeds install -a
-          ./scripts/feeds install -p packages cloudflared
+          test -e package/feeds/packages/cloudflared || { echo "::error::cloudflared feed 包未安装"; exit 1; }
 
           # 集成本仓库维护的 3proxy 核心与 LuCI 公网认证代理管理插件。
           mkdir -p package/3proxy package/luci-app-auth-proxy
