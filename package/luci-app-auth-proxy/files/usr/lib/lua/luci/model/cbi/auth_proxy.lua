@@ -83,13 +83,22 @@ ue.rmempty = false
 
 local un = users:option(Value, "username", translate("用户名"))
 un.rmempty = false
-un.datatype = "uciname"
-un.description = translate("仅允许字母、数字、点、下划线和短横线。")
+function un.validate(self, value)
+	if value and #value >= 1 and #value <= 64 and value:match("^[A-Za-z0-9_.-]+$") then
+		return value
+	end
+	return nil, translate("用户名仅允许 1-64 位字母、数字、点、下划线和短横线。")
+end
 
 local pw = users:option(Value, "password", translate("密码"))
 pw.password = true
 pw.rmempty = false
-pw.description = translate("至少 12 位；仅允许字母、数字及 _ ! @ # % + = . , - 字符。")
+function pw.validate(self, value)
+	if value and #value >= 12 and #value <= 128 and value:match("^[A-Za-z0-9_!@#%%+=.,-]+$") then
+		return value
+	end
+	return nil, translate("密码必须为 12-128 位，仅允许字母、数字及 _ ! @ # % + = . , - 字符。")
+end
 
 local status = m:section(SimpleSection, translate("状态与安全"))
 local st = status:option(DummyValue, "_service_status", translate("当前状态"))
