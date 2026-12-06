@@ -1,0 +1,11 @@
+{
+  "luci-app-auth-proxy": {
+    "description": "Manage the public authenticated proxy service",
+    "read": {
+      "uci": [ "auth-proxy" ]
+    },
+    "write": {
+      "uci": [ "auth-proxy" ]
+    }
+  }
+}
