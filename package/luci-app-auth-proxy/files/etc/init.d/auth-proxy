@@ -64,7 +64,7 @@ render_config() {
 		if [ -r "$CERT" ] && [ -r "$KEY" ]; then
 		cat > "$PUBLIC_CFG" <<EOF
 maxconn $MAXCONN
-users \$RUNTIME/users.txt
+users \$/var/run/auth-proxy/users.txt
 log /var/log/auth-proxy/public.log D
 logformat "- +_L%t.%. %N.%p %E %U %C:%c %R:%r %O %I %h %T"
 rotate 7
@@ -103,7 +103,7 @@ EOF
 	if [ "$CF_ENABLED" = "1" ] && [ -n "$CF_TOKEN" ]; then
 		cat > "$TUNNEL_CFG" <<EOF
 maxconn $MAXCONN
-users \$RUNTIME/users.txt
+users \$/var/run/auth-proxy/users.txt
 log /var/log/auth-proxy/tunnel.log D
 logformat "- +_L%t.%. %N.%p %E %U %C:%c %R:%r %O %I %h %T"
 rotate 7
