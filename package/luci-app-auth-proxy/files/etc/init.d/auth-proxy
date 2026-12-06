@@ -61,10 +61,7 @@ render_config() {
 	: > "$TUNNEL_CFG"
 
 	if [ "$PUBLIC_ENABLED" = "1" ]; then
-		[ -r "$CERT" ] && [ -r "$KEY" ] || {
-			logger -t auth-proxy "公网直连已启用，但 TLS 证书/私钥不可读；拒绝开放公网端口"
-			return 1
-		}
+		if [ -r "$CERT" ] && [ -r "$KEY" ]; then
 		cat > "$PUBLIC_CFG" <<EOF
 maxconn $MAXCONN
 users \\$RUNTIME/users.txt
@@ -98,6 +95,9 @@ ssl_noserv
 EOF
 		fi
 		chmod 600 "$PUBLIC_CFG"
+		else
+			logger -t auth-proxy "公网直连未启动：TLS 证书/私钥不可读；Cloudflare Tunnel 可独立使用"
+		fi
 	fi
 
 	if [ "$CF_ENABLED" = "1" ] && [ -n "$CF_TOKEN" ]; then
@@ -139,6 +139,7 @@ firewall_rule() {
 	uci set "firewall.$name.proto=tcp"
 	uci set "firewall.$name.dest_port=$port"
 	uci set "firewall.$name.target=ACCEPT"
+	uci set "firewall.$name.family=ipv4"
 }
 
 sync_firewall() {
