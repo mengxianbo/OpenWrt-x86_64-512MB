@@ -40,7 +40,11 @@ render_config() {
 		case "$user" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
 		case "$pass" in ''|*[!A-Za-z0-9_!@#%+=.,-]*) continue ;; esac
 		[ "${#user}" -le 64 ] && [ "${#pass}" -ge 12 ] && [ "${#pass}" -le 128 ] || continue
-		printf '%s:CL:%s\n' "$user" "$pass" >> "$RUNTIME/users.txt"
+		salt="$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom 2>/dev/null)"
+		[ -n "$salt" ] || continue
+		hash="$(/usr/bin/3proxy_crypt "$salt" "$pass" 2>/dev/null)"
+		case "$hash" in CR:\$3\$*) ;; *) continue ;; esac
+		printf '%s:%s\n' "$user" "$hash" >> "$RUNTIME/users.txt"
 	done
 	chmod 600 "$RUNTIME/users.txt"
 	[ -s "$RUNTIME/users.txt" ] || {
