@@ -298,15 +298,29 @@ jobs:
                   return (value:gsub("^%s+", ""):gsub("%s+$", ""))
               end
 
+              local function is_ipv4(value)
+                  local a, b, c, d = value:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+                  if not a then return false end
+                  for _, octet in ipairs({ a, b, c, d }) do
+                      local number = tonumber(octet)
+                      if not number or number > 255 then return false end
+                  end
+                  return true
+              end
+
+              local function is_ipv6(value)
+                  return value:find(":", 1, true) ~= nil
+                      and value:match("^[%d%.:a-fA-F]+$") ~= nil
+              end
+
               if port and port >= 1 and port <= 65535 then
-                  -- IPv4 优先；只有 IPv4 专用接口不可用时才尝试 IPv6。
+                  -- IPv4 优先；IPv4 请求失败或返回值无效时才尝试 IPv6。
                   local ip = fetch_ip("api4.ipify.org")
-                  if ip == "" then
+                  if not is_ipv4(ip) then
                       ip = fetch_ip("api6.ipify.org")
                   end
 
-                  -- 仅接受 IP 地址字符，避免把异常响应拼入后续 URL。
-                  if ip ~= "" and ip:match("^[%d%.:a-fA-F]+$") then
+                  if is_ipv4(ip) or is_ipv6(ip) then
                       result.outboard = ip
                       local geo_cmd = string.format(
                           "/usr/bin/curl -fsS --connect-timeout 3 --max-time 6 --proxy socks5h://127.0.0.1:%d https://ipwho.is/%s 2>/dev/null",
@@ -336,6 +350,7 @@ jobs:
               http.prepare_content("application/json")
               http.write_json(result)
           end
+          '''
           src = src.replace(fn_anchor, function + fn_anchor, 1)
           controller.write_text(src)
 
