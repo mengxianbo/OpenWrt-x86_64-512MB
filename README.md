@@ -56,7 +56,7 @@
 
 固件集成独立 LuCI 插件「服务 → 公网认证代理」，基于 3proxy 1.0.5，提供多账号用户名/密码认证，并支持公网 IPv4 与 Cloudflare Tunnel 双入口。
 
-- 默认关闭服务和公网防火墙入口；必须先在 LuCI 中创建账号，密码至少 12 位。
+- 默认关闭服务和公网防火墙入口；必须先在 LuCI 中创建账号，密码至少 12 位。运行时使用 3proxy_crypt 为每个账号生成独立随机盐的 BLAKE2b 密码哈希，不把明文密码写入 3proxy 用户文件；LuCI 的 UCI 配置仅允许 root 读取。
 - HTTP 代理与 SOCKS5 可分别启用、设置端口；所有服务均要求账号密码认证。
 - 公网 IPv4 入口强制使用 TLS，需配置与代理域名匹配的证书和私钥；HTTP 客户端使用 HTTPS Proxy。公网 SOCKS5 使用 TLS 包装，客户端必须支持 SOCKS5-over-TLS。
 - Cloudflare Tunnel 通过本机回环地址接入，不开放 WAN 端口。Cloudflare Zero Trust 远程托管 Tunnel 需要配置两个 TCP Public Hostname：HTTP 指向 `tcp://127.0.0.1:13128`，SOCKS5 指向 `tcp://127.0.0.1:11080`。
