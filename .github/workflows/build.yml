@@ -443,6 +443,7 @@ jobs:
             END { if(!found[a] || !found[b]) exit 2 }
           ' IPK-SHA256SUMS > selected.sha256
           sha256sum -c selected.sha256
+          cd "$GITHUB_WORKSPACE/openwrt"
           gzip -t openrung-client_x86_64.ipk
           gzip -t luci-app-openrung_all.ipk
           for spec in "openrung-client_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_all.ipk:/tmp/openrung-luci-root"; do
