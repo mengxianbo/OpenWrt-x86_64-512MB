@@ -18,11 +18,12 @@ on:
         required: true
         default: true
   push:
-    branches: [main]
+    branches: [main, feature/public-auth-proxy]
     paths:
       - ".github/workflows/**"
       - "config/**"
       - "scripts/**"
+      - "package/**"
       - "README.md"
 
 permissions:
@@ -123,6 +124,17 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
+          ./scripts/feeds install -p packages cloudflared
+
+          # 集成本仓库维护的 3proxy 核心与 LuCI 公网认证代理管理插件。
+          mkdir -p package/3proxy package/luci-app-auth-proxy
+          cp -a ../package/3proxy/. package/3proxy/
+          cp -a ../package/luci-app-auth-proxy/. package/luci-app-auth-proxy/
+          test -s package/3proxy/Makefile
+          test -s package/luci-app-auth-proxy/Makefile
+          test -s package/luci-app-auth-proxy/files/etc/init.d/auth-proxy
+          test -s package/luci-app-auth-proxy/files/usr/lib/lua/luci/model/cbi/auth_proxy.lua
+          echo "Public authenticated proxy package sources integrated"
 
           # 从 feed 和安装链接中彻底移除 AdGuardHome，避免被依赖或后续配置误选。
           rm -rf package/feeds/kenzo/luci-app-adguardhome package/feeds/kenzo/adguardhome \
@@ -662,7 +674,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="3proxy cloudflared luci-app-auth-proxy openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -747,7 +759,7 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.ipk'  -o -name '*turboacc*.ipk' \
+            \( -name '*passwall*.ipk' -o -name '*auth-proxy*.ipk' -o -name '*3proxy*.ipk' -o -name '*cloudflared*.ipk' -o -name '*turboacc*.ipk' \
             -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
             -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' \
             -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
@@ -758,7 +770,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in 3proxy cloudflared luci-app-auth-proxy openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -786,7 +798,7 @@ jobs:
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Public Auth Proxy (3proxy 1.0.5, HTTP + SOCKS5, password accounts, IPv4 TLS + Cloudflare Tunnel), Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
           Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
