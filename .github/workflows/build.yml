@@ -687,24 +687,39 @@ jobs:
 
           path = Path(sys.argv[1])
           content = path.read_text()
-          pattern = re.compile(r"(^[ \t]*location[^\n]*\{\n)", re.M)
+          pattern = re.compile(r"(^[ \\t]*location[^\\n]*\\{\\n)", re.M)
           matches = list(pattern.finditer(content))
-          if len(matches) != 3:
-              raise SystemExit(f"Nginx LuCI location 数量异常：预期 3，实际 {len(matches)}")
-          rules = "        allow 0.0.0.0/0;\n        allow ::/0;\n"
-          for match in reversed(matches):
+          if not matches:
+              raise SystemExit("Nginx LuCI location 数量异常：没有找到任何 location")
+
+          ipv4 = re.compile(r"^[ \\t]*allow 0\\.0\\.0\\.0/0;[ \\t]*\\n", re.M)
+          ipv6 = re.compile(r"^[ \\t]*allow ::/0;[ \\t]*\\n", re.M)
+          rules = "        allow 0.0.0.0/0;\\n        allow ::/0;\\n"
+
+          # 按每个 location 的真实边界单独修复，避免相邻块的规则被误计入。
+          # 从后往前修改，保证尚未处理的原始偏移量不变。
+          for index in reversed(range(len(matches))):
+              start = matches[index].end()
+              end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
+              block = content[start:end]
+              block = ipv4.sub("", block)
+              block = ipv6.sub("", block)
+              content = content[:start] + rules + block + content[end:]
+
+          # 再次解析并逐块严格核验：每个 location 恰好一条 IPv4 和一条 IPv6 全地址规则。
+          verified = list(pattern.finditer(content))
+          if len(verified) != len(matches):
+              raise SystemExit("Nginx LuCI location 数量在修复过程中发生变化")
+          for index, match in enumerate(verified):
               start = match.end()
-              following = content[start:start + 256]
-              if "allow 0.0.0.0/0;" in following and "allow ::/0;" in following:
-                  continue
-              content = content[:start] + rules + content[start:]
-          if content.count("allow 0.0.0.0/0;") != len(matches) or content.count("allow ::/0;") != len(matches):
-              raise SystemExit("Nginx IPv4/IPv6 全地址白名单校验失败")
+              end = verified[index + 1].start() if index + 1 < len(verified) else len(content)
+              block = content[start:end]
+              if len(ipv4.findall(block)) != 1 or len(ipv6.findall(block)) != 1:
+                  raise SystemExit(f"Nginx location #{index + 1} IPv4/IPv6 白名单校验失败")
+
           path.write_text(content)
-          print("Nginx LuCI ACL verified: IPv4 0.0.0.0/0 + IPv6 ::/0 on all 3 locations")
+          print(f"Nginx LuCI ACL verified: {len(verified)} locations; each has exactly one IPv4 and IPv6 allow-all rule")
           PY
-          grep -cF "allow 0.0.0.0/0;" "$NGINX_LUCI_LOCATIONS" | grep -Fx 3
-          grep -cF "allow ::/0;" "$NGINX_LUCI_LOCATIONS" | grep -Fx 3
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
