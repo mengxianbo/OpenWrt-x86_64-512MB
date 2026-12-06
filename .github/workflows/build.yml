@@ -687,14 +687,14 @@ jobs:
 
           path = Path(sys.argv[1])
           content = path.read_text()
-          pattern = re.compile(r"(^[ \\t]*location[^\\n]*\\{\\n)", re.M)
+          pattern = re.compile(r"(^[ \t]*location[^\n]*\{\n)", re.M)
           matches = list(pattern.finditer(content))
           if not matches:
               raise SystemExit("Nginx LuCI location 数量异常：没有找到任何 location")
 
-          ipv4 = re.compile(r"^[ \\t]*allow 0\\.0\\.0\\.0/0;[ \\t]*\\n", re.M)
-          ipv6 = re.compile(r"^[ \\t]*allow ::/0;[ \\t]*\\n", re.M)
-          rules = "        allow 0.0.0.0/0;\\n        allow ::/0;\\n"
+          ipv4 = re.compile(r"^[ \t]*allow 0\.0\.0\.0/0;[ \t]*\n", re.M)
+          ipv6 = re.compile(r"^[ \t]*allow ::/0;[ \t]*\n", re.M)
+          rules = "        allow 0.0.0.0/0;\n        allow ::/0;\n"
 
           # 按每个 location 的真实边界单独修复，避免相邻块的规则被误计入。
           # 从后往前修改，保证尚未处理的原始偏移量不变。
