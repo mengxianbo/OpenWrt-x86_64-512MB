@@ -34,9 +34,8 @@ define Package/luci-app-auth-proxy/install
 	$(INSTALL_DATA) ./files/usr/lib/lua/luci/controller/auth_proxy.lua $(1)/usr/lib/lua/luci/controller/auth_proxy.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/model/cbi
 	$(INSTALL_DATA) ./files/usr/lib/lua/luci/model/cbi/auth_proxy.lua $(1)/usr/lib/lua/luci/model/cbi/auth_proxy.lua
-	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d $(1)/usr/share/luci/menu.d
+	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./files/usr/share/rpcd/acl.d/luci-app-auth-proxy.json $(1)/usr/share/rpcd/acl.d/luci-app-auth-proxy.json
-	$(INSTALL_DATA) ./files/usr/share/luci/menu.d/luci-app-auth-proxy.json $(1)/usr/share/luci/menu.d/luci-app-auth-proxy.json
 	$(INSTALL_DIR) $(1)/usr/share/licenses/luci-app-auth-proxy
 	$(INSTALL_DATA) ./files/usr/share/licenses/luci-app-auth-proxy/NOTICE $(1)/usr/share/licenses/luci-app-auth-proxy/NOTICE
 endef
