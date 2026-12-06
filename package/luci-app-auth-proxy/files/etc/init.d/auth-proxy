@@ -160,9 +160,18 @@ sync_firewall() {
 
 start_service() {
 	read_main
+	if [ "$ENABLED" != "1" ]; then
+		sync_firewall
+		return 0
+	fi
+	if ! render_config; then
+		uci -q delete firewall.auth_proxy_http
+		uci -q delete firewall.auth_proxy_socks
+		uci commit firewall
+		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		return 1
+	fi
 	sync_firewall
-	[ "$ENABLED" = "1" ] || return 0
-	render_config || return 1
 
 	if [ "$PUBLIC_ENABLED" = "1" ] && [ -s "$PUBLIC_CFG" ]; then
 		procd_open_instance public
@@ -200,5 +209,5 @@ stop_service() {
 }
 
 service_triggers() {
-	procd_add_reload_trigger auth-proxy firewall
+	procd_add_reload_trigger auth-proxy
 }
