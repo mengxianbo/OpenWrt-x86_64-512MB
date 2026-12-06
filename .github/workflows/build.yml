@@ -287,40 +287,55 @@ jobs:
               raise SystemExit("Passwall set_node 函数锚点数量异常")
           function = '''function outboard_ip()
               local port = tonumber(api.uci:get("passwall", "@global[0]", "tcp_node_socks_port") or "1070")
-              local result = { outboard = "", outboardip = { country = "代理未连接", flag = "xx" } }
+              local result = { outboard = "", outboardip = { country = "国家未知", flag = "xx" } }
+
+              local function fetch_ip(endpoint)
+                  local cmd = string.format(
+                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 6 --proxy socks5h://127.0.0.1:%d https://%s 2>/dev/null",
+                      port, endpoint
+                  )
+                  local value = luci.sys.exec(cmd) or ""
+                  return (value:gsub("^%s+", ""):gsub("%s+$", ""))
+              end
 
               if port and port >= 1 and port <= 65535 then
-                  local cmd = string.format(
-                      "/usr/bin/curl -fsS --connect-timeout 3 --max-time 8 --proxy socks5h://127.0.0.1:%d https://ipwho.is/ 2>/dev/null",
-                      port
-                  )
-                  local raw = luci.sys.exec(cmd)
-                  local jsonc = require "luci.jsonc"
-                  local data = jsonc.parse(raw or "")
-                  if type(data) == "table" and data.success == true
-                      and type(data.ip) == "string" and data.ip ~= "" then
-                      result.outboard = data.ip
-                      local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
-                      local country_zh = {
-                          US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
-                          HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
-                          FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
-                          SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
-                          PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
-                          TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
-                          ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
-                          PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
-                      }
-                      result.outboardip.country = country_zh[code] or "其他国家/地区"
-                      result.outboardip.flag = code:lower()
+                  -- IPv4 优先；只有 IPv4 专用接口不可用时才尝试 IPv6。
+                  local ip = fetch_ip("api4.ipify.org")
+                  if ip == "" then
+                      ip = fetch_ip("api6.ipify.org")
+                  end
+
+                  -- 仅接受 IP 地址字符，避免把异常响应拼入后续 URL。
+                  if ip ~= "" and ip:match("^[%d%.:a-fA-F]+$") then
+                      result.outboard = ip
+                      local geo_cmd = string.format(
+                          "/usr/bin/curl -fsS --connect-timeout 3 --max-time 6 --proxy socks5h://127.0.0.1:%d https://ipwho.is/%s 2>/dev/null",
+                          port, ip
+                      )
+                      local raw = luci.sys.exec(geo_cmd)
+                      local jsonc = require "luci.jsonc"
+                      local data = jsonc.parse(raw or "")
+                      if type(data) == "table" and data.success == true then
+                          local code = (type(data.country_code) == "string" and data.country_code or "xx"):upper()
+                          local country_zh = {
+                              US = "美国", GB = "英国", DE = "德国", JP = "日本", SG = "新加坡",
+                              HK = "中国香港", TW = "中国台湾", CN = "中国", CA = "加拿大", AU = "澳大利亚",
+                              FR = "法国", NL = "荷兰", RU = "俄罗斯", KR = "韩国", CH = "瑞士",
+                              SE = "瑞典", FI = "芬兰", IT = "意大利", ES = "西班牙", IE = "爱尔兰",
+                              PL = "波兰", TR = "土耳其", IN = "印度", BR = "巴西", ID = "印度尼西亚",
+                              TH = "泰国", VN = "越南", MY = "马来西亚", PH = "菲律宾", AE = "阿联酋",
+                              ZA = "南非", NO = "挪威", DK = "丹麦", BE = "比利时", AT = "奥地利",
+                              PT = "葡萄牙", MX = "墨西哥", AR = "阿根廷", NZ = "新西兰"
+                          }
+                          result.outboardip.country = country_zh[code] or "其他国家/地区"
+                          result.outboardip.flag = code:lower()
+                      end
                   end
               end
 
               http.prepare_content("application/json")
               http.write_json(result)
           end
-
-          '''
           src = src.replace(fn_anchor, function + fn_anchor, 1)
           controller.write_text(src)
 
@@ -395,6 +410,9 @@ jobs:
           checks = [
               (controller.read_text(), 'call("outboard_ip")'),
               (controller.read_text(), "socks5h://127.0.0.1:%d"),
+              (controller.read_text(), 'fetch_ip("api4.ipify.org")'),
+              (controller.read_text(), 'fetch_ip("api6.ipify.org")'),
+              (controller.read_text(), "https://ipwho.is/%s"),
               (footer.read_text(), 'id="passwall-outboard-status"'),
               (footer.read_text(), "XHR.poll(10"),
               (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
