@@ -35,7 +35,8 @@ concurrency:
 jobs:
   build:
     name: 编译 x86_64 固件
-    runs-on: ubuntu-24.04
+    # 切换到 GitHub-hosted Ubuntu 22.04 Runner，绕开当前 24.04 Runner 分配失败
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
       OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v24.10.3' }}
