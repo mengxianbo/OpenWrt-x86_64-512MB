@@ -1,0 +1,4 @@
+This package integrates 3proxy and cloudflared.
+3proxy is distributed under its upstream license.
+cloudflared is distributed under Apache-2.0.
+See the upstream projects for full license texts.
