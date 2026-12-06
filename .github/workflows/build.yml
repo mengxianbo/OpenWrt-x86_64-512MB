@@ -468,6 +468,8 @@ jobs:
           git -C /tmp/openwrt-openrung fetch --depth 1 origin "$OPENRUNG_PACKAGE_COMMIT"
           git -C /tmp/openwrt-openrung checkout --detach FETCH_HEAD
           test "$(git -C /tmp/openwrt-openrung rev-parse HEAD)" = "$OPENRUNG_PACKAGE_COMMIT"
+          install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
+          install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
           mkdir -p package/openrung-client package/luci-app-openrung
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
@@ -799,6 +801,8 @@ jobs:
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
           OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung Release: $OPENRUNG_RELEASE_TAG
+          OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
