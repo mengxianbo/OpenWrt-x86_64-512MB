@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+uci -q show auth-proxy >/dev/null
+command -v 3proxy >/dev/null
+command -v cloudflared >/dev/null
+echo "依赖检查通过：3proxy 与 cloudflared 已安装"
