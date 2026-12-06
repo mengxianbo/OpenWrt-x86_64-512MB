@@ -439,7 +439,7 @@ jobs:
           done
           cd /tmp/openrung-release
           awk -v a="openrung-client_x86_64.ipk" -v b="luci-app-openrung_all.ipk" '
-            { n=$2; sub(/^\\*/, "", n); sub(/^\\.\\//, "", n); if(n==a || n==b){print; found[n]=1} }
+            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b){print; found[n]=1} }
             END { if(!found[a] || !found[b]) exit 2 }
           ' IPK-SHA256SUMS > selected.sha256
           sha256sum -c selected.sha256
