@@ -1,0 +1,14 @@
+{
+  "admin/services/auth-proxy": {
+    "title": "公网认证代理",
+    "order": 91,
+    "action": {
+      "type": "cbi",
+      "path": "auth_proxy"
+    },
+    "depends": {
+      "acl": [ "luci-app-auth-proxy" ],
+      "uci": { "auth-proxy": true }
+    }
+  }
+}
