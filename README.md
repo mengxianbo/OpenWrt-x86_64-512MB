@@ -24,7 +24,7 @@
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | AdGuard Home | 官方 `v1.1.0-b.1` x86_64 预编译版；首次打开网页管理界面使用安装向导设置管理员账号和密码 |
 | Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
-| OpenRung | 使用本账号维护的 OpenRung OpenWrt 打包项目 |
+| OpenRung | 固定集成正式 Release `1.2.5+9240c6aa.13af89a2`（OpenWrt 24.10.3 x86_64）；客户端与 LuCI 页面直接取自已发布 IPK，SHA256 校验后纳入固件；SO_MARK 为 `0x4f52` |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
@@ -58,7 +58,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建（源码固定到提交 `e59718d92e6fddd81d397ae05c9d067738ad1a5a`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung IPK 由单独的 **编译 OpenRung 插件 IPK** 工作流构建并发布。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建（源码固定到提交 `e59718d92e6fddd81d397ae05c9d067738ad1a5a`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung 固定使用正式 Release [`1.2.5+9240c6aa.13af89a2`](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-openwrt-24.10.3-x86_64-v1.2.5%2B9240c6aa.13af89a2)：构建时下载客户端与 LuCI 两个 IPK，按 `IPK-SHA256SUMS` 校验，再从包内提取文件纳入固件；不会跟随 upstream/main 自动漂移。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
 
