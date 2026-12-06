@@ -504,6 +504,26 @@ jobs:
           git clone https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
           git -C /tmp/WARP-MASQUE checkout "$WARP_MASQUE_COMMIT"
           git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
+
+          # Go 依赖下载/编译遇到临时网络错误时最多重试 3 次。
+          # 该函数定义在当前 GitHub Actions run: 块内，避免调用未定义函数导致 exit 127。
+          go_build_retry() {
+            local attempt=1
+            while [ "$attempt" -le 3 ]; do
+              echo "Go build attempt $attempt/3: $*"
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "Go build failed; retrying in 5 seconds..."
+                sleep 5
+              fi
+              attempt=$((attempt + 1))
+            done
+            echo "::error::Go build failed after 3 attempts"
+            return 1
+          }
+
           (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
           mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
           mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
