@@ -1,47 +1,60 @@
 local sys = require "luci.sys"
 
 local m = Map("auth-proxy", translate("公网认证代理"),
-	translate("公网 IPv4 与 Cloudflare Tunnel 双入口。所有客户端必须通过独立账号密码认证。请先创建强密码账号；默认关闭服务和公网防火墙入口。"))
+	translate("公网 IPv4 与 Cloudflare Tunnel 双入口。所有客户端必须通过独立账号密码认证。服务默认关闭，公网直连强制要求 TLS 证书。"))
 m.on_after_commit = function()
+	sys.call("chmod 600 /etc/config/auth-proxy")
 	sys.call("/etc/init.d/auth-proxy restart >/dev/null 2>&1")
 end
 
-local s = m:section(NamedSection, "main", "auth-proxy", translate("服务与入口"))
+local s = m:section(NamedSection, "main", "auth-proxy", translate("服务与公网 IPv4 入口"))
 s.addremove = false
 
 local enabled = s:option(Flag, "enabled", translate("启用代理服务"))
 enabled.default = "0"
 enabled.rmempty = false
 
-local public = s:option(Flag, "public_enabled", translate("允许公网 IPv4 直连"))
+local public = s:option(Flag, "public_enabled", translate("启用公网 IPv4 直连"))
 public.default = "0"
 public.rmempty = false
-public.description = translate("启用后自动添加 WAN TCP 防火墙规则；请确认 WAN 侧有公网 IPv4，且上游光猫/爱快已转发端口。")
+public.description = translate("公网入口只接受 TLS 加密连接。启用后自动添加 WAN TCP 防火墙规则；若 OpenWrt 位于爱快后方，还需在爱快上转发端口。")
 
 local http = s:option(Flag, "http_enabled", translate("启用 HTTP 代理"))
 http.default = "1"
 http.rmempty = false
 
-local hp = s:option(Value, "http_port", translate("HTTP 端口"))
+local hp = s:option(Value, "http_port", translate("HTTP / HTTPS 代理端口"))
 hp.datatype = "port"
 hp.default = "3128"
 hp.rmempty = false
+hp.description = translate("公网直连时这是 HTTPS 代理端口；Cloudflare Tunnel 内部固定使用 127.0.0.1:13128。")
 
 local socks = s:option(Flag, "socks_enabled", translate("启用 SOCKS5 代理"))
 socks.default = "1"
 socks.rmempty = false
 
-local sp = s:option(Value, "socks_port", translate("SOCKS5 端口"))
+local sp = s:option(Value, "socks_port", translate("SOCKS5 代理端口"))
 sp.datatype = "port"
 sp.default = "1080"
 sp.rmempty = false
+sp.description = translate("公网直连使用 TLS 包装的 SOCKS5，客户端必须支持 SOCKS5-over-TLS；Cloudflare Tunnel 内部固定使用 127.0.0.1:11080。")
+
+local cert = s:option(Value, "tls_cert", translate("公网 TLS 证书路径"))
+cert.default = "/etc/ssl/auth-proxy/server.crt"
+cert.rmempty = false
+
+local key = s:option(Value, "tls_key", translate("公网 TLS 私钥路径"))
+key.default = "/etc/ssl/auth-proxy/server.key"
+key.rmempty = false
+key.password = true
+key.description = translate("证书需匹配你的代理域名，并包含 SAN；请将私钥文件权限设为 600。未配置有效证书时，公网入口不会开放。")
 
 local max = s:option(Value, "maxconn", translate("最大并发连接数"))
 max.datatype = "range(1,4096)"
 max.default = "128"
 max.rmempty = false
 
-local cf = m:section(NamedSection, "main", "auth-proxy", translate("Cloudflare Tunnel"))
+local cf = m:section(NamedSection, "main", "auth-proxy", translate("Cloudflare Tunnel 入口"))
 cf.addremove = false
 
 local cfe = cf:option(Flag, "cloudflare_enabled", translate("启用 Cloudflare Tunnel"))
@@ -51,12 +64,12 @@ cfe.rmempty = false
 local token = cf:option(Value, "cloudflare_token", translate("Tunnel Token"))
 token.password = true
 token.rmempty = true
-token.description = translate("填写 Cloudflare Zero Trust 中远程托管 Tunnel 的 Token。请在 Cloudflare 控制台分别把两个 Public Hostname 的服务指向 tcp://localhost:3128 与 tcp://localhost:1080。")
+token.description = translate("填写 Cloudflare Zero Trust 中远程托管 Tunnel 的 Token。Cloudflare 控制台需建立两个 TCP Public Hostname：HTTP 指向 tcp://127.0.0.1:13128，SOCKS5 指向 tcp://127.0.0.1:11080。")
 
 local note = cf:option(DummyValue, "_client_note", translate("客户端连接方式"))
 note.rawhtml = false
 function note.cfgvalue()
-	return "客户端需安装 cloudflared，并执行 cloudflared access tcp --hostname 代理域名 --url 127.0.0.1:本地端口；然后把本地端口填入 HTTP 或 SOCKS5 客户端。Cloudflare Access 策略与本插件账号密码是两层独立认证。"
+	return "客户端安装 cloudflared 后执行：cloudflared access tcp --hostname 代理域名 --url 127.0.0.1:本地端口。HTTP 代理客户端连接本地端口；SOCKS5 客户端连接本地端口。Cloudflare Access 策略与本插件账号密码是两层独立认证。"
 end
 
 local users = m:section(TypedSection, "user", translate("代理账号管理"))
@@ -87,13 +100,13 @@ function st.cfgvalue()
 	if pid and pid ~= "" then
 		return translate("3proxy 运行中，进程：") .. pid:gsub("%s+$", "")
 	end
-	return translate("未运行（服务默认关闭；保存配置后生效）")
+	return translate("未运行（服务默认关闭；至少添加一个有效账号后启用）")
 end
 
 local log = status:option(DummyValue, "_log_command", translate("日志"))
 log.rawhtml = false
 function log.cfgvalue()
-	return "logread -e auth-proxy；访问日志：/var/log/auth-proxy/access.log"
+	return "logread -e auth-proxy；访问日志：/var/log/auth-proxy/public.log 与 tunnel.log"
 end
 
 return m
