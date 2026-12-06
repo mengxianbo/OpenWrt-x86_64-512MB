@@ -40,7 +40,8 @@ render_config() {
 		case "$user" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
 		case "$pass" in ''|*[!A-Za-z0-9_!@#%+=.,-]*) continue ;; esac
 		[ "${#user}" -le 64 ] && [ "${#pass}" -ge 12 ] && [ "${#pass}" -le 128 ] || continue
-		salt="$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom 2>/dev/null)"
+		salt="$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom 2>/dev/null || true)"
+		[ -n "$salt" ] || salt="$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')"
 		[ -n "$salt" ] || continue
 		hash="$(/usr/bin/3proxy_crypt "$salt" "$pass" 2>/dev/null)"
 		case "$hash" in CR:\$3\$*) ;; *) continue ;; esac
