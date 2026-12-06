@@ -40,6 +40,7 @@ endef
 define Package/3proxy/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/3proxy $(1)/usr/bin/3proxy
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/3proxy_crypt $(1)/usr/bin/3proxy_crypt
 	$(INSTALL_DIR) $(1)/usr/share/licenses/3proxy
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/copying $(1)/usr/share/licenses/3proxy/COPYING
 endef
