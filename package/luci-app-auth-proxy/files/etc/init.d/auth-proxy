@@ -1,0 +1,152 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=95
+STOP=10
+
+CONFIG=/etc/config/auth-proxy
+RUNTIME=/var/run/auth-proxy
+CFG=$RUNTIME/3proxy.cfg
+TOKEN_FILE=/etc/auth-proxy/cloudflared-token
+
+read_main() {
+	ENABLED="$(uci -q get auth-proxy.main.enabled)"
+	PUBLIC_ENABLED="$(uci -q get auth-proxy.main.public_enabled)"
+	HTTP_ENABLED="$(uci -q get auth-proxy.main.http_enabled)"
+	SOCKS_ENABLED="$(uci -q get auth-proxy.main.socks_enabled)"
+	HTTP_PORT="$(uci -q get auth-proxy.main.http_port)"
+	SOCKS_PORT="$(uci -q get auth-proxy.main.socks_port)"
+	CF_ENABLED="$(uci -q get auth-proxy.main.cloudflare_enabled)"
+	CF_TOKEN="$(uci -q get auth-proxy.main.cloudflare_token)"
+	MAXCONN="$(uci -q get auth-proxy.main.maxconn)"
+}
+
+valid_port() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+render_config() {
+	umask 077
+	mkdir -p "$RUNTIME" /var/log/auth-proxy /etc/auth-proxy
+	chmod 700 "$RUNTIME" /etc/auth-proxy
+	: > "$RUNTIME/users.txt"
+	: > "$CFG"
+
+	uci -q show auth-proxy | sed -n "s/^auth-proxy\.\([^.=]*\)=user$/\1/p" | while IFS= read -r section; do
+		[ "$(uci -q get "auth-proxy.$section.enabled")" = "1" ] || continue
+		user="$(uci -q get "auth-proxy.$section.username")"
+		pass="$(uci -q get "auth-proxy.$section.password")"
+		case "$user" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+		case "$pass" in ''|*[!A-Za-z0-9_!@#%+=.,-]*) continue ;; esac
+		[ "${#user}" -le 64 ] && [ "${#pass}" -ge 12 ] && [ "${#pass}" -le 128 ] || continue
+		printf '%s:CL:%s\n' "$user" "$pass" >> "$RUNTIME/users.txt"
+	done
+	chmod 600 "$RUNTIME/users.txt"
+
+	[ -s "$RUNTIME/users.txt" ] || {
+		logger -t auth-proxy "没有有效启用的账号（密码至少 12 位），拒绝启动"
+		return 1
+	}
+	valid_port "$HTTP_PORT" || HTTP_PORT=3128
+	valid_port "$SOCKS_PORT" || SOCKS_PORT=1080
+	case "$MAXCONN" in ''|*[!0-9]*) MAXCONN=128 ;; esac
+	[ "$MAXCONN" -ge 1 ] && [ "$MAXCONN" -le 4096 ] || MAXCONN=128
+
+	cat > "$CFG" <<EOF
+	maxconn $MAXCONN
+	nserver 1.1.1.1
+	nserver 1.0.0.1
+	users $RUNTIME/users.txt
+	daemon
+	log /var/log/auth-proxy/access.log D
+	logformat "- +_L%t.%. %N.%p %E %U %C:%c %R:%r %O %I %h %T"
+	rotate 7
+	internal 0.0.0.0
+EOF
+	if [ "$HTTP_ENABLED" = "1" ]; then
+		cat >> "$CFG" <<EOF
+	auth strong
+	deny * * 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,::1/128,fc00::/7,fe80::/10
+	allow *
+	proxy -n -p$HTTP_PORT
+EOF
+	fi
+	if [ "$SOCKS_ENABLED" = "1" ]; then
+		cat >> "$CFG" <<EOF
+	flush
+	auth strong
+	deny * * 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,::1/128,fc00::/7,fe80::/10
+	allow *
+	socks -p$SOCKS_PORT
+EOF
+	fi
+	chmod 600 "$CFG"
+}
+
+firewall_rule() {
+	name="$1"; port="$2"; enabled="$3"
+	uci -q delete "firewall.$name"
+	[ "$enabled" = "1" ] || return 0
+	uci set "firewall.$name=rule"
+	uci set "firewall.$name.name=Auth-Proxy-$name"
+	uci set "firewall.$name.src=wan"
+	uci set "firewall.$name.proto=tcp"
+	uci set "firewall.$name.dest_port=$port"
+	uci set "firewall.$name.target=ACCEPT"
+}
+
+sync_firewall() {
+	read_main
+	if [ "$PUBLIC_ENABLED" = "1" ] && [ "$ENABLED" = "1" ]; then
+		[ "$HTTP_ENABLED" = "1" ] && valid_port "$HTTP_PORT" && firewall_rule auth_proxy_http "$HTTP_PORT" 1 || firewall_rule auth_proxy_http 3128 0
+		[ "$SOCKS_ENABLED" = "1" ] && valid_port "$SOCKS_PORT" && firewall_rule auth_proxy_socks "$SOCKS_PORT" 1 || firewall_rule auth_proxy_socks 1080 0
+	else
+		firewall_rule auth_proxy_http 3128 0
+		firewall_rule auth_proxy_socks 1080 0
+	fi
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1 || true
+}
+
+start_service() {
+	read_main
+	sync_firewall
+	[ "$ENABLED" = "1" ] || return 0
+	render_config || return 1
+	procd_open_instance
+	procd_set_param command /usr/bin/3proxy "$CFG"
+	procd_set_param respawn 3600 5 5
+	procd_set_param file "$CONFIG"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	if [ "$CF_ENABLED" = "1" ] && [ -n "$CF_TOKEN" ]; then
+		printf '%s' "$CF_TOKEN" > "$TOKEN_FILE"
+		chmod 600 "$TOKEN_FILE"
+		procd_open_instance cloudflared
+		procd_set_param env TUNNEL_TOKEN="$CF_TOKEN"
+		procd_set_param command /usr/bin/cloudflared tunnel --no-autoupdate run
+		procd_set_param respawn 3600 5 5
+		procd_set_param stdout 1
+		procd_set_param stderr 1
+		procd_close_instance
+	else
+		rm -f "$TOKEN_FILE"
+	fi
+}
+
+stop_service() {
+	uci -q delete firewall.auth_proxy_http
+	uci -q delete firewall.auth_proxy_socks
+	uci -q commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	rm -rf "$RUNTIME"
+}
+
+service_triggers() {
+	procd_add_reload_trigger auth-proxy firewall
+}
