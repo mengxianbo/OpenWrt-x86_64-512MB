@@ -1,0 +1,15 @@
+config auth-proxy 'main'
+	option enabled '0'
+	option public_enabled '0'
+	option http_enabled '1'
+	option socks_enabled '1'
+	option http_port '3128'
+	option socks_port '1080'
+	option cloudflare_enabled '0'
+	option cloudflare_token ''
+	option maxconn '128'
+
+config user
+	option enabled '1'
+	option username 'change-me'
+	option password 'CHANGE-THIS-TO-A-LONG-RANDOM-PASSWORD'
