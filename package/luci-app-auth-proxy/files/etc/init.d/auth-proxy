@@ -164,6 +164,7 @@ start_service() {
 	read_main
 	if [ "$ENABLED" != "1" ]; then
 		sync_firewall
+		rm -f "$TOKEN_FILE"
 		return 0
 	fi
 	if ! render_config; then
@@ -171,6 +172,7 @@ start_service() {
 		uci -q delete firewall.auth_proxy_socks
 		uci commit firewall
 		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		rm -f "$TOKEN_FILE"
 		return 1
 	fi
 	sync_firewall
