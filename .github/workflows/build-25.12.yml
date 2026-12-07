@@ -538,7 +538,7 @@ jobs:
           mkdir -p /tmp/openrung-built
           go mod download
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath -tags with_utls,with_external_windivert \
+            go build -trimpath -tags with_utls,with_external_windivert,http2legacy \
             -ldflags "$CLIENT_LDFLAGS" -o /tmp/openrung-built/openrung-client ./cmd/client
           chmod 0755 /tmp/openrung-built/openrung-client
           CLIENT_VERSION_OUTPUT="$(/tmp/openrung-built/openrung-client version)"
