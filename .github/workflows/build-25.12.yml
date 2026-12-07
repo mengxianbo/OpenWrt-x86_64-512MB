@@ -101,17 +101,19 @@ jobs:
           test -s "$RUST_MAKEFILE" || { echo "::error::Rust feed Makefile missing"; exit 1; }
           RUST_VERSION="$(sed -n 's/^PKG_VERSION:=//p' "$RUST_MAKEFILE" | head -n 1)"
           test -n "$RUST_VERSION"
-          if [ "$(printf '%s\\n' 1.94.1 "$RUST_VERSION" | sort -V | tail -n 1)" != "$RUST_VERSION" ]; then
-            echo "::error::Rust $RUST_VERSION is older than QuickFile MSRV 1.94.1"
-            exit 1
-          fi
+          python3 - "$RUST_VERSION" <<'PY'
+          import sys
+          version = tuple(int(part) for part in sys.argv[1].split("."))
+          if version < (1, 94, 1):
+              raise SystemExit(f"Rust {sys.argv[1]} is older than QuickFile MSRV 1.94.1")
+          PY
           grep -Fq -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE" || {
             echo "::error::Rust CI LLVM configuration is incompatible with GitHub Actions"
             exit 1
           }
           echo "OpenWrt 25.12 Rust toolchain: $RUST_VERSION"
 
-          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
+          # 集成 Argon 3.1.0 LuCI 主题，按 OpenWrt 25.12/APKv3 工具链重新打包。
           # 固定版本，避免上游 master 更新造成不可复现构建。
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
@@ -192,7 +194,7 @@ jobs:
               raise SystemExit("Lucky architecture/source block anchor mismatch")
           content = content[:start] + content[license_anchor:]
           content = content.replace("PKG_RELEASE:=1", "PKG_RELEASE:=2", 1)
-          content = content.replace("PKG_HASH:=423c6ef5346f112c835cdbab0e1922ddbdc22e68d38544cd1367659d80ad1283\\n", "", 1)
+          content = chr(10).join(line for line in content.splitlines() if not line.startswith("PKG_HASH:=")) + chr(10)
           old_prepare = """define Build/Prepare
           \t[ ! -f $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz ] && wget https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz -O $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz
           \ttar -xzvf $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz -C $(PKG_BUILD_DIR)
@@ -930,7 +932,7 @@ jobs:
             apk_file="$(find bin/packages -type f -name "${pkg}-*.apk" -print -quit)"
             if [ -z "$apk_file" ] || [ ! -s "$apk_file" ]; then
               echo "::error::插件没有生成对应 APK 构建产物：$pkg"
-              find bin/packages -type f -name '*.apk' -printf '%p\\n' | sort | tail -n 100
+              find bin/packages -type f -name '*.apk' -print | sort | tail -n 100
               exit 1
             fi
             echo "x86_64 APK verified: $pkg -> $apk_file"
