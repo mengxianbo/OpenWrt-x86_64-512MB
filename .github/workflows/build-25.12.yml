@@ -878,7 +878,7 @@ jobs:
             echo "预装配置确认：${pkg}"
           done
           grep -Fqx 'CONFIG_LUCI_LANG_zh_Hans=y' .config || { echo "::error::LuCI 简体中文语言选项未启用"; exit 1; }
-          test -s package/openrung-client/files/openrung-client.bin
+          test -s dl/openrung-client.bin
           echo "全部核心插件已通过 .config 选择检查"
 
           # Passwall 依赖 dnsmasq-full。禁用 OpenWrt 默认 dnsmasq，防止两个变体文件冲突。
