@@ -179,7 +179,7 @@ jobs:
           fi
           mkdir -p dl
           install -m 0755 /tmp/lucky-built/lucky dl/lucky.bin
-          sha256sum openwrt/dl/lucky.bin
+          sha256sum dl/lucky.bin
           echo "LUCKY_SOURCE_COMMIT=$LUCKY_SOURCE_COMMIT" >> "$GITHUB_ENV"
 
           # 替换 Lucky 的上游预编译包规则：保留 init/config/watchdog 文件与安装布局，
