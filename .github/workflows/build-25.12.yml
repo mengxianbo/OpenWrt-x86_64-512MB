@@ -576,6 +576,14 @@ jobs:
           }
 
           (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
+          chmod 0755 /tmp/usque-bin
+          readelf -h /tmp/usque-bin | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          if readelf -l /tmp/usque-bin | grep -q INTERP; then
+            echo "::error::usque binary is not statically linked for OpenWrt x86_64"
+            exit 1
+          fi
+          echo "WARP-MASQUE usque v1.5.0 compiled from source for Linux/amd64"
+          sha256sum /tmp/usque-bin
           mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
           mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
           mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
