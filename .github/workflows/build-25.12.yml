@@ -900,6 +900,39 @@ jobs:
           fi
           make -j$(nproc) || make -j1 V=s
 
+      - name: 核验全部预装插件的 x86_64 APK 构建结果
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          grep -Fqx 'CONFIG_USE_APK=y' .config
+          grep -Fqx 'CONFIG_TARGET_x86_64=y' .config
+          MANIFEST="$(find bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          for pkg in $REQUIRED_PACKAGES; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终镜像缺少预装插件：$pkg"
+              exit 1
+            fi
+            apk_file="$(find bin/packages -type f -name "${pkg}-*.apk" -print -quit)"
+            if [ -z "$apk_file" ] || [ ! -s "$apk_file" ]; then
+              echo "::error::插件没有生成对应 APK 构建产物：$pkg"
+              find bin/packages -type f -name '*.apk' -printf '%p\\n' | sort | tail -n 100
+              exit 1
+            fi
+            echo "x86_64 APK verified: $pkg -> $apk_file"
+          done
+          for binary in dl/openrung-client.bin package/warp-masque/files/usr/bin/usque; do
+            test -s "$binary"
+            readelf -h "$binary" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+            if readelf -l "$binary" | grep -q INTERP; then
+              echo "::error::发现非静态 x86_64 插件二进制：$binary"
+              exit 1
+            fi
+            echo "Static x86_64 plugin binary verified: $binary"
+          done
+          echo "All selected plugins compiled and packaged for OpenWrt 25.12 x86_64/APKv3"
+
       - name: 整理固件与校验文件
         run: |
           set -euxo pipefail
