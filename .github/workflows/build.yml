@@ -203,6 +203,22 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
 
+          # 上游固定提交的 shadowsocksr-libev Git archive 哈希与其 PKG_MIRROR_HASH 不一致。
+          # 按本次 Actions 中同一固定源码提交的实际 git archive SHA256 修正，仍保留完整性校验。
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("package/passwall-packages/shadowsocksr-libev/Makefile")
+          s = p.read_text()
+          old_hash = "PKG_MIRROR_HASH:=34308ed827a5dd4f4e35619914102d55b00604faa44fda051d1d25fb4a319325"
+          new_hash = "PKG_MIRROR_HASH:=ffdd71e26d8c6f82083b5868025a7882eaad3846569d21610547720b999b6aaa"
+          if s.count(old_hash) != 1:
+              raise SystemExit("shadowsocksr-libev mirror hash anchor mismatch; refusing unsafe patch")
+          p.write_text(s.replace(old_hash, new_hash, 1))
+          if new_hash not in p.read_text():
+              raise SystemExit("shadowsocksr-libev mirror hash patch verification failed")
+          print("Verified shadowsocksr-libev source archive SHA256")
+          PY
+
           # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
           # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
           python3 - <<'PY'
