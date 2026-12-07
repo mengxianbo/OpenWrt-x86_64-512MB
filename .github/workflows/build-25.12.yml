@@ -459,8 +459,8 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：使用 Universal 1.2.6 的 OpenWrt 25.12.6 / APKv3 对应版本与打包源码。
-          # 24.10.3 专版 IPK 不参与 25.12 构建；原有 24.10.3 正式版保持不变。
+          # OpenRung：固定客户端源码提交，直接在本次 OpenWrt 25.12 x86_64 构建环境中交叉编译。
+          # 不下载/复用任何旧 IPK、APK 或预编译客户端；24.10.3 专版完全独立。
           OPENRUNG_RELEASE_TAG="openrung-universal-v1.2.6"
           OPENRUNG_PACKAGE_COMMIT="8a8ebd0725a1047e58f1d3ef9d05f3a23f81108c"
           OPENRUNG_UPSTREAM_COMMIT="9240c6aa1224dc39f998dbcd45a8f7974b1973c1"
@@ -471,35 +471,45 @@ jobs:
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载匹配版本的 Linux amd64 客户端，以及 25.12 APKv3 客户端 / LuCI 包作版本核验。
-          mkdir -p /tmp/openrung-release
-          OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client-linux-amd64 openrung-client_x86_64.apk luci-app-openrung_all.apk SHA256SUMS; do
-            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
-              "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
-            test -s "/tmp/openrung-release/$asset"
-          done
-          cd /tmp/openrung-release
-          awk -v a="openrung-client-linux-amd64" -v b="openrung-client_x86_64.apk" -v c="luci-app-openrung_all.apk" '
-            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b || n==c){print; found[n]=1} }
-            END { if(!found[a] || !found[b] || !found[c]) exit 2 }
-          ' SHA256SUMS > selected.sha256
-          sha256sum -c selected.sha256
+          # 获取固定版本的 OpenRung 客户端完整源码。
+          git init /tmp/openrung-source
+          git -C /tmp/openrung-source remote add origin https://github.com/openrung/openrung.git
+          git -C /tmp/openrung-source fetch --depth 1 origin "$OPENRUNG_UPSTREAM_COMMIT"
+          git -C /tmp/openrung-source checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/openrung-source rev-parse HEAD)" = "$OPENRUNG_UPSTREAM_COMMIT"
+          test -s /tmp/openrung-source/go.mod
+          test -s /tmp/openrung-source/cmd/client/main.go
+          grep -Fqx 'go 1.25.5' /tmp/openrung-source/go.mod
+          CLIENT_VERSION="$(tr -d '\r\n' < /tmp/openrung-source/cmd/client/VERSION)"
+          echo "OpenRung upstream client version: $CLIENT_VERSION"
 
-          # OpenWrt 25.12 APKv3 是 ADB 容器格式，不能用 tar/gzip 解包。
-          # 核验正式 APKv3 资产的魔数；客户端二进制从同一 Universal 1.2.6 Release 的 Linux amd64 构建产物取得。
-          test "$(head -c 4 openrung-client_x86_64.apk)" = "ADBd"
-          test "$(head -c 4 luci-app-openrung_all.apk)" = "ADBd"
-
-          cd "$GITHUB_WORKSPACE/openwrt"
-          mkdir -p dl
-          install -m 0755 /tmp/openrung-release/openrung-client-linux-amd64 dl/openrung-client.bin
-          file dl/openrung-client.bin
-          readelf -h dl/openrung-client.bin | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
-          if readelf -l dl/openrung-client.bin | grep -q INTERP; then
-            echo "::error::OpenRung Linux amd64 client must be statically linked for OpenWrt"
+          # 使用上游正式客户端构建参数：保留 uTLS/Reality 能力，禁用不需要的 WinDivert。
+          # GOOS/GOARCH/CGO_ENABLED 明确锁定为 OpenWrt x86_64 可运行的静态 Linux amd64。
+          cd /tmp/openrung-source
+          CLIENT_REVISION="$(git rev-parse HEAD)"
+          CLIENT_LDFLAGS="-s -w"
+          CLIENT_LDFLAGS="$CLIENT_LDFLAGS -X github.com/openrung/openrung/connectcore/client.appVersion=$CLIENT_VERSION"
+          CLIENT_LDFLAGS="$CLIENT_LDFLAGS -X openrung/internal/buildinfo.version=$CLIENT_VERSION"
+          CLIENT_LDFLAGS="$CLIENT_LDFLAGS -X openrung/internal/buildinfo.revision=$CLIENT_REVISION"
+          mkdir -p /tmp/openrung-built
+          go mod download
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -tags with_utls,with_external_windivert \
+            -ldflags "$CLIENT_LDFLAGS" -o /tmp/openrung-built/openrung-client ./cmd/client
+          chmod 0755 /tmp/openrung-built/openrung-client
+          CLIENT_VERSION_OUTPUT="$(/tmp/openrung-built/openrung-client version)"
+          printf '%s\n' "$CLIENT_VERSION_OUTPUT"
+          printf '%s\n' "$CLIENT_VERSION_OUTPUT" | grep -Fq "client/$CLIENT_VERSION revision=$CLIENT_REVISION"
+          readelf -h /tmp/openrung-built/openrung-client | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          if readelf -l /tmp/openrung-built/openrung-client | grep -q INTERP; then
+            echo "::error::OpenRung client is not statically linked"
             exit 1
           fi
+          cd "$GITHUB_WORKSPACE/openwrt"
+          mkdir -p dl
+          install -m 0755 /tmp/openrung-built/openrung-client dl/openrung-client.bin
+          sha256sum dl/openrung-client.bin
+          echo "OpenRung client compiled from source for Linux/amd64; no prebuilt package binary reused"
 
           # 使用 Universal 1.2.6 对应的打包源码与 LuCI 页面。
           git init /tmp/openwrt-openrung
@@ -511,7 +521,7 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
 
-          # LuCI all 包的 PKGARCH 是顶层变量；确保 25.12 生成架构无关 APK。
+          # LuCI all 包的 PKGARCH 是顶层变量；修正上游打包 Makefile 的位置。
           python3 - <<'PY'
           from pathlib import Path
           path = Path("package/luci-app-openrung/Makefile")
@@ -538,10 +548,7 @@ jobs:
           test -s package/openrung-client/files/openrung-passwall-guard
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung 25.12 APKv3 inputs verified: $OPENRUNG_RELEASE_TAG"
-          echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
-          echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
-          echo "OpenRung package version: $OPENRUNG_VERSION"
+          echo "OpenRung package source and LuCI files verified: $OPENRUNG_RELEASE_TAG"
 
           # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
           WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
