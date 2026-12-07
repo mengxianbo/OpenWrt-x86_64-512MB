@@ -789,6 +789,7 @@ jobs:
           CONFIG_TARGET_x86_64_DEVICE_generic=y
           CONFIG_TARGET_ROOTFS_PARTSIZE=512
           CONFIG_TARGET_KERNEL_PARTSIZE=32
+          CONFIG_TARGET_ROOTFS_TARGZ=y
           EOF
           make defconfig
           grep -Fqx 'CONFIG_USE_APK=y' .config || {
@@ -797,6 +798,11 @@ jobs:
             exit 1
           }
           echo "APK package manager confirmed"
+          grep -Fqx 'CONFIG_TARGET_ROOTFS_TARGZ=y' .config || {
+            echo "::error::LXC rootfs.tar.gz output is not enabled"
+            exit 1
+          }
+          echo "LXC rootfs tar.gz output confirmed"
 
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
@@ -898,6 +904,10 @@ jobs:
             exit 1
           }
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          test -n "$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)" || {
+            echo "::error::LXC rootfs tar.gz artifact is missing"
+            exit 1
+          }
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
