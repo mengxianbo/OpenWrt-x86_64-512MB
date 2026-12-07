@@ -177,7 +177,8 @@ jobs:
             echo "::error::Lucky binary is not statically linked for OpenWrt x86_64"
             exit 1
           fi
-          install -m 0755 /tmp/lucky-built/lucky openwrt/dl/lucky.bin
+          mkdir -p dl
+          install -m 0755 /tmp/lucky-built/lucky dl/lucky.bin
           sha256sum openwrt/dl/lucky.bin
           echo "LUCKY_SOURCE_COMMIT=$LUCKY_SOURCE_COMMIT" >> "$GITHUB_ENV"
 
@@ -980,7 +981,7 @@ jobs:
             fi
             echo "x86_64 APK verified: $pkg -> $apk_file"
           done
-          for binary in dl/openrung-client.bin package/warp-masque/files/usr/bin/usque; do
+          for binary in dl/openrung-client.bin dl/lucky.bin package/warp-masque/files/usr/bin/usque; do
             test -s "$binary"
             readelf -h "$binary" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
             if readelf -l "$binary" | grep -q INTERP; then
@@ -1047,6 +1048,7 @@ jobs:
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          Lucky source commit: $LUCKY_SOURCE_COMMIT
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Package manager: APK
