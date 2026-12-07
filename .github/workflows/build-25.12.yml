@@ -515,15 +515,16 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           path = Path("package/luci-app-openrung/Makefile")
-          content = path.read_text()
-          if content.count("  PKGARCH:=all\\n") != 1:
+          lines = path.read_text().splitlines()
+          if lines.count("  PKGARCH:=all") != 1:
               raise SystemExit("luci-app-openrung PKGARCH anchor mismatch")
-          content = content.replace("  PKGARCH:=all\\n", "", 1)
-          anchor = "PKG_RELEASE:=1\\n\\ninclude $(INCLUDE_DIR)/package.mk"
-          if content.count(anchor) != 1:
+          lines.remove("  PKGARCH:=all")
+          try:
+              index = lines.index("PKG_RELEASE:=1")
+          except ValueError:
               raise SystemExit("luci-app-openrung PKG_RELEASE anchor mismatch")
-          content = content.replace(anchor, "PKG_RELEASE:=1\\nPKGARCH:=all\\n\\ninclude $(INCLUDE_DIR)/package.mk", 1)
-          path.write_text(content)
+          lines.insert(index + 1, "PKGARCH:=all")
+          path.write_text("\\n".join(lines) + "\\n")
           PY
 
           grep -Fqx 'PKG_VERSION:=1.2.6' package/openrung-client/Makefile
