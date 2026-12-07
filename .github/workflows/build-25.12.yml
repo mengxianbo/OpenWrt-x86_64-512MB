@@ -158,6 +158,64 @@ jobs:
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
 
+          # Lucky 上游 feed 默认下载预编译 release 压缩包并错误标记 PKGARCH=all。
+          # 改为固定 v3.5.0 源码，在 CI 为 OpenWrt 25.12 x86_64 静态编译。
+          LUCKY_SOURCE_COMMIT="4f2ab33c6e17082e07f234443cdd5c1ad2f24a73"
+          git init /tmp/lucky-source
+          git -C /tmp/lucky-source remote add origin https://github.com/gdy666/lucky.git
+          git -C /tmp/lucky-source fetch --depth 1 origin "$LUCKY_SOURCE_COMMIT"
+          git -C /tmp/lucky-source checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/lucky-source rev-parse HEAD)" = "$LUCKY_SOURCE_COMMIT"
+          grep -Fqx 'module github.com/gdy666/lucky' /tmp/lucky-source/go.mod
+          mkdir -p /tmp/lucky-built
+          (cd /tmp/lucky-source && go mod download && \
+            env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags='-s -w' -o /tmp/lucky-built/lucky .)
+          chmod 0755 /tmp/lucky-built/lucky
+          readelf -h /tmp/lucky-built/lucky | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          if readelf -l /tmp/lucky-built/lucky | grep -q INTERP; then
+            echo "::error::Lucky binary is not statically linked for OpenWrt x86_64"
+            exit 1
+          fi
+          install -m 0755 /tmp/lucky-built/lucky openwrt/dl/lucky.bin
+          sha256sum openwrt/dl/lucky.bin
+          echo "LUCKY_SOURCE_COMMIT=$LUCKY_SOURCE_COMMIT" >> "$GITHUB_ENV"
+
+          # 替换 Lucky 的上游预编译包规则：保留 init/config/watchdog 文件与安装布局，
+          # 只把核心二进制改为本次源码构建产物，并使用真实 x86_64 包架构。
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("feeds/kenzo/lucky/Makefile")
+          content = path.read_text()
+          start = content.find("PKGARCH:=all")
+          license_anchor = content.find("PKG_LICENSE:=GPL-3.0-only", start)
+          if start < 0 or license_anchor < 0:
+              raise SystemExit("Lucky architecture/source block anchor mismatch")
+          content = content[:start] + content[license_anchor:]
+          content = content.replace("PKG_RELEASE:=1", "PKG_RELEASE:=2", 1)
+          content = content.replace("PKG_HASH:=423c6ef5346f112c835cdbab0e1922ddbdc22e68d38544cd1367659d80ad1283\\n", "", 1)
+          old_prepare = """define Build/Prepare
+          \t[ ! -f $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz ] && wget https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz -O $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz
+          \ttar -xzvf $(PKG_BUILD_DIR)/$(PKG_NAME)_$(PKG_VERSION)_Linux_$(LUCKY_ARCH).tar.gz -C $(PKG_BUILD_DIR)
+          endef"""
+          new_prepare = """define Build/Prepare
+          \tmkdir -p $(PKG_BUILD_DIR)
+          \t$(CP) ./files/. $(PKG_BUILD_DIR)/
+          \t@test -s "$(DL_DIR)/lucky.bin" || { echo "Missing source-built Lucky x86_64 binary" >&2; exit 1; }
+          \t$(INSTALL_BIN) "$(DL_DIR)/lucky.bin" "$(PKG_BUILD_DIR)/lucky"
+          endef"""
+          if old_prepare not in content:
+              raise SystemExit("Lucky Build/Prepare block differs from expected upstream v3.5.0")
+          content = content.replace(old_prepare, new_prepare, 1)
+          if "PKGARCH:=all" in content or "LUCKY_ARCH" in content or "github.com/gdy666/lucky/releases/download" in content:
+              raise SystemExit("Lucky prebuilt-release/architecture override remains")
+          path.write_text(content)
+          print("Lucky package now uses source-built x86_64 binary and target package architecture")
+          PY
+          grep -Fq 'PKG_RELEASE:=2' feeds/kenzo/lucky/Makefile
+          grep -Fq '$(DL_DIR)/lucky.bin' feeds/kenzo/lucky/Makefile
+          ! grep -Fq 'PKGARCH:=all' feeds/kenzo/lucky/Makefile
+
           # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
           from pathlib import Path
