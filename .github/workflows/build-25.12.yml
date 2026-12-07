@@ -112,6 +112,22 @@ jobs:
             exit 1
           }
           echo "OpenWrt 25.12 Rust toolchain: $RUST_VERSION"
+          echo "RUST_VERSION=$RUST_VERSION" >> "$GITHUB_ENV"
+
+          # 固定本次自编译 Go 插件所用版本，并确认与 OpenWrt packages feed 的默认 Go 完全一致。
+          GO_DEFAULTS="feeds/packages/lang/golang/golang-values.mk"
+          test -s "$GO_DEFAULTS" || { echo "::error::OpenWrt Go version defaults missing"; exit 1; }
+          GO_DEFAULT_VERSION="$(sed -n 's/^GO_DEFAULT_VERSION:=//p' "$GO_DEFAULTS" | head -n 1)"
+          GO_MAKEFILE="feeds/packages/lang/golang/golang${GO_DEFAULT_VERSION}/Makefile"
+          test -s "$GO_MAKEFILE" || { echo "::error::OpenWrt default Go Makefile missing: $GO_MAKEFILE"; exit 1; }
+          GO_VERSION_PATCH="$(sed -n 's/^GO_VERSION_PATCH:=//p' "$GO_MAKEFILE" | head -n 1)"
+          OPENWRT_GO_VERSION="${GO_DEFAULT_VERSION}.${GO_VERSION_PATCH}"
+          test "$OPENWRT_GO_VERSION" = "1.27.4" || {
+            echo "::error::OpenWrt Go default $OPENWRT_GO_VERSION does not match the pinned source-build Go 1.27.4"
+            exit 1
+          }
+          echo "GO_BUILD_VERSION=$OPENWRT_GO_VERSION" >> "$GITHUB_ENV"
+          echo "OpenWrt 25.12 Go toolchain: $OPENWRT_GO_VERSION"
 
           # 集成 Argon 3.1.0 LuCI 主题，按 OpenWrt 25.12/APKv3 工具链重新打包。
           # 固定版本，避免上游 master 更新造成不可复现构建。
@@ -1005,6 +1021,8 @@ jobs:
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
           Lucky source commit: $LUCKY_SOURCE_COMMIT
+          Go source build toolchain: $GO_BUILD_VERSION
+          Rust host toolchain: $RUST_VERSION
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Package manager: APK
