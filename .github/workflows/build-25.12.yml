@@ -60,7 +60,7 @@ jobs:
       - name: 安装 Go 构建环境
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.3'
+          go-version: '1.27.4'
           cache: false
 
       - name: 检出 OpenWrt 官方源码
@@ -96,21 +96,20 @@ jobs:
 
           ./scripts/feeds update -a
 
-          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
-          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
-          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
+          # 25.12 使用当前 packages feed 的 Rust 工具链，不沿用 24.10.3 的 Rust 1.89 补丁。
           RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
-          if [ -f "$RUST_MAKEFILE" ]; then
-            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
-            if grep -q -- '--set=llvm\.download-ci-llvm=true' "$RUST_MAKEFILE"; then
-              echo "::error::Rust CI LLVM 参数修复未生效"
-              exit 1
-            fi
-            grep -n 'llvm\.download-ci-llvm' "$RUST_MAKEFILE" || true
-          else
-            echo "::error::未找到 Rust feed Makefile"
+          test -s "$RUST_MAKEFILE" || { echo "::error::Rust feed Makefile missing"; exit 1; }
+          RUST_VERSION="$(sed -n 's/^PKG_VERSION:=//p' "$RUST_MAKEFILE" | head -n 1)"
+          test -n "$RUST_VERSION"
+          if [ "$(printf '%s\\n' 1.94.1 "$RUST_VERSION" | sort -V | tail -n 1)" != "$RUST_VERSION" ]; then
+            echo "::error::Rust $RUST_VERSION is older than QuickFile MSRV 1.94.1"
             exit 1
           fi
+          grep -Fq -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE" || {
+            echo "::error::Rust CI LLVM configuration is incompatible with GitHub Actions"
+            exit 1
+          }
+          echo "OpenWrt 25.12 Rust toolchain: $RUST_VERSION"
 
           # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
           # 固定版本，避免上游 master 更新造成不可复现构建。
@@ -139,19 +138,18 @@ jobs:
           test ! -e package/feeds/kenzo/luci-app-adguardhome
           test ! -e package/feeds/kenzo/adguardhome
 
-          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
-          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
-          # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
+          # QuickFile 使用 OpenWrt 25.12 Rust 工具链原生构建，不跳过 Cargo MSRV 检查。
           QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
-          test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
+          test -f "$QUICKFILE_MAKEFILE" || { echo "::error::QuickFile Makefile missing"; exit 1; }
           grep -Fq 'CARGO_PKG_VARS += QUICKFILE_VERSION=' "$QUICKFILE_MAKEFILE" || {
-            echo "::error::QuickFile Makefile 结构变化，拒绝盲目修补"
+            echo "::error::QuickFile Makefile changed; stop rather than patch blindly"
             exit 1
           }
-          if ! grep -Fq 'CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"; then
-            sed -i '/^CARGO_PKG_VARS += QUICKFILE_VERSION=/i CARGO_PKG_ARGS += --ignore-rust-version' "$QUICKFILE_MAKEFILE"
+          if grep -Fq -- '--ignore-rust-version' "$QUICKFILE_MAKEFILE"; then
+            echo "::error::QuickFile must not bypass the target Rust toolchain MSRV check"
+            exit 1
           fi
-          grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
+          echo "QuickFile will compile against the OpenWrt 25.12 Rust host toolchain"
 
           # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
@@ -217,49 +215,19 @@ jobs:
           grep -Fq '$(DL_DIR)/lucky.bin' feeds/kenzo/lucky/Makefile
           ! grep -Fq 'PKGARCH:=all' feeds/kenzo/lucky/Makefile
 
-          # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
-          python3 - <<'PY'
-          from pathlib import Path
-
-          makefile = Path("feeds/small/mosdns/Makefile")
-          if not makefile.is_file():
-              raise SystemExit("错误：未找到 feeds/small/mosdns/Makefile")
-          content = makefile.read_text()
-          start = content.find("PKG_VERSION:=")
-          end = content.find("PKG_LICENSE:=", start)
-          if start < 0 or end < 0:
-              raise SystemExit("错误：MosDNS Makefile 结构与预期不符，停止构建")
-          pinned = """PKG_VERSION:=5.3.3
-          PKG_RELEASE:=15
-          PKG_SOURCE_PROTO:=git
-          PKG_SOURCE_URL:=https://github.com/IrineSistiana/mosdns
-          PKG_SOURCE_VERSION:=025823c1a5c9753c0e35f8b444b9e3c4472d37d1
-          PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
-
-          """
-          content = content[:start] + pinned + content[end:]
-          makefile.write_text(content)
-          print("MosDNS pinned: v5.3.3 (Go 1.22 compatible)")
-
-          patches = Path("feeds/small/mosdns/patches")
-          if not patches.is_dir():
-              raise SystemExit("错误：未找到 MosDNS patches 目录")
-          # 100 补丁会把 Go 依赖强制升级到 Go 1.26，与当前固定版本不兼容。
-          dependency_patch = patches / "100-mosdns-update-dependencies.patch"
-          if dependency_patch.exists():
-              dependency_patch.unlink()
-              print("Skipped incompatible Go 1.26 dependency patch")
-
-          # 228-231 是针对后续 MosDNS 源码演进的补丁系列。
-          # 228 在 5.3.3 的 forward.go 第一个 hunk 已实测失败；
-          # 为避免后续补丁在同一源码基线上产生连锁冲突，仅跳过 228-231。
-          # 203-227 的功能补丁保持启用，不影响 MosDNS 主程序构建。
-          for patch in sorted(patches.glob("[2][2-3][0-9]-*.patch")):
-              number = int(patch.name.split("-", 1)[0])
-              if 228 <= number <= 231:
-                  patch.unlink()
-                  print(f"Skipped MosDNS {patch.name}: incompatible with pinned v5.3.3")
-          PY
+          # MosDNS 使用当前 25.12 packages feed 的 Go host 工具链从源码构建。
+          # 不再降级到为 24.10.3 / Go 1.23 准备的 5.3.3。
+          MOSDNS_MAKEFILE="feeds/small/mosdns/Makefile"
+          test -s "$MOSDNS_MAKEFILE" || { echo "::error::MosDNS Makefile missing"; exit 1; }
+          grep -Fq 'PKG_BUILD_DEPENDS:=golang/host' "$MOSDNS_MAKEFILE" || {
+            echo "::error::MosDNS is not configured to use the OpenWrt Go host toolchain"
+            exit 1
+          }
+          grep -Fq 'golang-package.mk' "$MOSDNS_MAKEFILE" || {
+            echo "::error::MosDNS Go package build integration missing"
+            exit 1
+          }
+          grep -E '^PKG_VERSION:=' "$MOSDNS_MAKEFILE"
 
           # 删除第三方 feed 安装的同名链接，统一使用固定提交的上游源码。
           mkdir -p package/passwall-packages package/passwall-luci
@@ -297,39 +265,25 @@ jobs:
           print("GeoSite pinned: 20261129021924; SHA256 verified")
           PY
 
-          # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
-          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
-          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib
-          import urllib.request
+          # Passwall 固定提交中的 Xray 25.3.31 使用 OpenWrt 25.12 Go host 工具链编译。
+          # 不再回退到面向 24.10.3 / Go 1.23 的 Xray 25.2.21。
+          XRAY_MAKEFILE="package/passwall-packages/xray-core/Makefile"
+          test -s "$XRAY_MAKEFILE" || { echo "::error::Passwall Xray Makefile missing"; exit 1; }
+          grep -Fqx 'PKG_VERSION:=25.3.31' "$XRAY_MAKEFILE" || {
+            echo "::error::Unexpected Passwall Xray version"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$XRAY_MAKEFILE" || true
+            exit 1
+          }
+          grep -Fq 'PKG_BUILD_DEPENDS:=golang/host' "$XRAY_MAKEFILE" || {
+            echo "::error::Passwall Xray is not configured for OpenWrt Go host build"
+            exit 1
+          }
+          grep -Fq 'golang-package.mk' "$XRAY_MAKEFILE" || {
+            echo "::error::Passwall Xray Go package build integration missing"
+            exit 1
+          }
+          echo "Passwall Xray 25.3.31 will compile from source using OpenWrt 25.12 Go"
 
-          version = "25.2.21"
-          url = f"https://codeload.github.com/XTLS/Xray-core/tar.gz/v{version}"
-          archive = Path("/tmp/Xray-core-" + version + ".tar.gz")
-          request = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
-          with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
-              while True:
-                  chunk = response.read(1024 * 1024)
-                  if not chunk:
-                      break
-                  output.write(chunk)
-          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-
-          makefile = Path("package/passwall-packages/xray-core/Makefile")
-          if not makefile.is_file():
-              raise SystemExit("错误：未找到 Passwall xray-core Makefile")
-          content = makefile.read_text()
-          for key, value in (("PKG_VERSION:=", version), ("PKG_HASH:=", digest)):
-              import re
-              pattern = rf"^{re.escape(key)}.*$"
-              content, count = re.subn(pattern, key + value, content, count=1, flags=re.MULTILINE)
-              if count != 1:
-                  raise SystemExit(f"错误：无法唯一更新 Xray {key}")
-          makefile.write_text(content)
-          print(f"Xray pinned: {version}; Go 1.23 compatible; SHA256: {digest}")
-          PY
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
 
