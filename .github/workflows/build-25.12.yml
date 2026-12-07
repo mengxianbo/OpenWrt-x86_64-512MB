@@ -233,7 +233,7 @@ jobs:
           # 上游安装脚本会把 LUCKY_ARCH 写入 /usr/share/lucky/arch；
           # 删除多架构预编译选择后，明确写入本次构建目标 x86_64。
           import re
-          arch_pattern = re.compile(r"(?m)^[ \\t]*echo '\\$\\(LUCKY_ARCH\\)' > \\$\\(1\\)/usr/share/lucky/arch[ \\t]*$")
+          arch_pattern = re.compile(r"(?m)^[ \t]*echo '\$\(LUCKY_ARCH\)' > \$\(1\)/usr/share/lucky/arch[ \t]*$")
           content, arch_count = arch_pattern.subn("\\techo 'x86_64' > $(1)/usr/share/lucky/arch", content)
           if arch_count != 1:
               raise SystemExit(f"Lucky architecture metadata anchor mismatch: expected 1 line, found {arch_count}")
