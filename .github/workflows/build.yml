@@ -943,7 +943,7 @@ jobs:
             echo "最终固件已包含：$pkg"
           done
           grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
-          grep -Eq '^lucky[[:space:]]+-[[:space:]]+2\\.27\\.2-' "$MANIFEST" || {
+          grep -Eq '^lucky[[:space:]]+-[[:space:]]+2\.27\.2-' "$MANIFEST" || {
             echo "::error::最终固件中的 Lucky 版本不是 2.27.2"
             grep -E '^lucky[[:space:]]' "$MANIFEST" || true
             exit 1
