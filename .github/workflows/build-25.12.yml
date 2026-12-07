@@ -269,6 +269,35 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
 
+          # shadowsocksr-libev 的固定 Git 提交可正常检出，但 OpenWrt 生成的 Git 归档
+          # 与旧 PKG_MIRROR_HASH 对应的历史镜像归档字节不一致（含子模块/归档元数据差异）。
+          # 不使用日志中不稳定的临时归档 SHA；保留不可变的 PKG_SOURCE_VERSION 提交锁定，
+          # 仅跳过二次归档哈希，并递增包 Release，避免错误地修改 SSR 源码或禁用整个 Passwall。
+          SSR_MAKEFILE="package/passwall-packages/shadowsocksr-libev/Makefile"
+          test -s "$SSR_MAKEFILE" || {
+            echo "::error::未找到 Passwall shadowsocksr-libev Makefile"
+            exit 1
+          }
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("package/passwall-packages/shadowsocksr-libev/Makefile")
+          content = path.read_text()
+          old_hash = "PKG_MIRROR_HASH:=34308ed827a5dd4f4e35619914102d55b00604faa44fda051d1d25fb4a319325"
+          if content.count(old_hash) != 1:
+              raise SystemExit("错误：SSR 镜像哈希锚点数量异常，停止修改")
+          content = content.replace(old_hash, "PKG_MIRROR_HASH:=skip", 1)
+          old_release = "PKG_RELEASE:=11"
+          if content.count(old_release) != 1:
+              raise SystemExit("错误：SSR 包 Release 锚点数量异常，停止修改")
+          content = content.replace(old_release, "PKG_RELEASE:=12", 1)
+          if "PKG_SOURCE_VERSION:=d63ff863800a5645aca4309d5dd5962bd1e95543" not in content:
+              raise SystemExit("错误：SSR 固定源码提交发生变化，拒绝跳过哈希")
+          path.write_text(content)
+          print("SSR source commit remains pinned; stale archive hash bypassed; package release bumped to 12")
+          PY
+          grep -Fqx 'PKG_MIRROR_HASH:=skip' <(grep '^PKG_MIRROR_HASH:=' "$SSR_MAKEFILE")
+          grep -Fqx 'PKG_RELEASE:=12' <(grep '^PKG_RELEASE:=' "$SSR_MAKEFILE")
+
           # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
           # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
           python3 - <<'PY'
