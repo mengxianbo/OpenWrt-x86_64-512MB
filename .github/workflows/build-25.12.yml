@@ -74,7 +74,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "b96479146011e778e634a4fb6dd27d1573aead4a"
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
-          grep -Fq 'DISTRIB_RELEASE="25.12' include/version.mk || {
+          grep -Fq 'VERSION_NUMBER:=25.12-SNAPSHOT' include/version.mk || {
             echo "::error::目标提交未识别为 OpenWrt 25.12"
             cat include/version.mk
             exit 1
