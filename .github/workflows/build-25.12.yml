@@ -459,11 +459,11 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：使用 Universal 1.2.6 中专门为 OpenWrt 25.12.6 / APKv3 构建的 x86_64 客户端包。
-          # 不再把 24.10.3 / opkg 的 IPK 二进制塞进 25.12；正式版 24.10.3 专版不受影响。
+          # OpenRung：使用 Universal 1.2.6 的 OpenWrt 25.12.6 / APKv3 对应版本与打包源码。
+          # 24.10.3 专版 IPK 不参与 25.12 构建；原有 24.10.3 正式版保持不变。
           OPENRUNG_RELEASE_TAG="openrung-universal-v1.2.6"
           OPENRUNG_PACKAGE_COMMIT="8a8ebd0725a1047e58f1d3ef9d05f3a23f81108c"
-          OPENRUNG_UPSTREAM_COMMIT="not-published-in-release-metadata"
+          OPENRUNG_UPSTREAM_COMMIT="9240c6aa1224dc39f998dbcd45a8f7974b1973c1"
           OPENRUNG_VERSION="1.2.6"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
@@ -471,45 +471,35 @@ jobs:
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载并校验 25.12 APKv3 客户端与 LuCI 正式包；IPK 不参与此构建。
-          mkdir -p /tmp/openrung-release /tmp/openrung-client-apk /tmp/openrung-luci-apk
+          # 下载匹配版本的 Linux amd64 客户端，以及 25.12 APKv3 客户端 / LuCI 包作版本核验。
+          mkdir -p /tmp/openrung-release
           OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client_x86_64.apk luci-app-openrung_all.apk SHA256SUMS; do
+          for asset in openrung-client-linux-amd64 openrung-client_x86_64.apk luci-app-openrung_all.apk SHA256SUMS; do
             curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
               "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
             test -s "/tmp/openrung-release/$asset"
           done
           cd /tmp/openrung-release
-          awk -v a="openrung-client_x86_64.apk" -v b="luci-app-openrung_all.apk" '
-            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b){print; found[n]=1} }
-            END { if(!found[a] || !found[b]) exit 2 }
+          awk -v a="openrung-client-linux-amd64" -v b="openrung-client_x86_64.apk" -v c="luci-app-openrung_all.apk" '
+            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b || n==c){print; found[n]=1} }
+            END { if(!found[a] || !found[b] || !found[c]) exit 2 }
           ' SHA256SUMS > selected.sha256
           sha256sum -c selected.sha256
-          tar -tzf openrung-client_x86_64.apk >/dev/null
-          tar -tzf luci-app-openrung_all.apk >/dev/null
-          mkdir -p /tmp/openrung-client-apk/outer /tmp/openrung-client-apk/root
-          mkdir -p /tmp/openrung-luci-apk/outer /tmp/openrung-luci-apk/root
-          tar -xzf openrung-client_x86_64.apk -C /tmp/openrung-client-apk/outer
-          tar -xzf luci-app-openrung_all.apk -C /tmp/openrung-luci-apk/outer
-          test -s /tmp/openrung-client-apk/outer/data.tar.gz
-          test -s /tmp/openrung-luci-apk/outer/data.tar.gz
-          tar -xzf /tmp/openrung-client-apk/outer/data.tar.gz -C /tmp/openrung-client-apk/root
-          tar -xzf /tmp/openrung-luci-apk/outer/data.tar.gz -C /tmp/openrung-luci-apk/root
-          cd "$GITHUB_WORKSPACE/openwrt"
-          test -s /tmp/openrung-client-apk/root/usr/libexec/openrung-client.bin
-          test -x /tmp/openrung-client-apk/root/usr/bin/openrung-client
-          test -s /tmp/openrung-client-apk/root/etc/config/openrung
-          test -x /tmp/openrung-client-apk/root/etc/init.d/openrung
-          test -x /tmp/openrung-client-apk/root/usr/libexec/openrung-passwall-guard
-          test -s /tmp/openrung-luci-apk/root/usr/lib/lua/luci/controller/openrung.lua
-          test -s /tmp/openrung-luci-apk/root/usr/lib/lua/luci/model/cbi/openrung/main.lua
 
-          # 将 25.12 APKv3 客户端中的 ELF 二进制交给 25.12 工具链重新封装为本次固件 APK。
-          # OpenRung 源码包明确从 DL_DIR 读取该文件；只放进 files/ 不会满足 Build/Prepare。
+          # OpenWrt 25.12 APKv3 是 ADB 容器格式，不能用 tar/gzip 解包。
+          # 核验正式 APKv3 资产的魔数；客户端二进制从同一 Universal 1.2.6 Release 的 Linux amd64 构建产物取得。
+          test "$(head -c 4 openrung-client_x86_64.apk)" = "ADBd"
+          test "$(head -c 4 luci-app-openrung_all.apk)" = "ADBd"
+
+          cd "$GITHUB_WORKSPACE/openwrt"
           mkdir -p dl
-          install -m 0755 /tmp/openrung-client-apk/root/usr/libexec/openrung-client.bin dl/openrung-client.bin
+          install -m 0755 /tmp/openrung-release/openrung-client-linux-amd64 dl/openrung-client.bin
           file dl/openrung-client.bin
           readelf -h dl/openrung-client.bin | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          if readelf -l dl/openrung-client.bin | grep -q INTERP; then
+            echo "::error::OpenRung Linux amd64 client must be statically linked for OpenWrt"
+            exit 1
+          fi
 
           # 使用 Universal 1.2.6 对应的打包源码与 LuCI 页面。
           git init /tmp/openwrt-openrung
@@ -521,21 +511,25 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
 
-          # LuCI all 包的 PKGARCH 必须是顶层变量，不能放在 Package 定义块内部。
+          # LuCI all 包的 PKGARCH 是顶层变量；确保 25.12 生成架构无关 APK。
           python3 - <<'PY'
           from pathlib import Path
           path = Path("package/luci-app-openrung/Makefile")
           content = path.read_text()
-          old = "  PKGARCH:=all\nendef"
-          if content.count(old) != 1:
+          if content.count("  PKGARCH:=all\\n") != 1:
               raise SystemExit("luci-app-openrung PKGARCH anchor mismatch")
-          content = content.replace(old, "endef\n\nPKGARCH:=all", 1)
+          content = content.replace("  PKGARCH:=all\\n", "", 1)
+          anchor = "PKG_RELEASE:=1\\n\\ninclude $(INCLUDE_DIR)/package.mk"
+          if content.count(anchor) != 1:
+              raise SystemExit("luci-app-openrung PKG_RELEASE anchor mismatch")
+          content = content.replace(anchor, "PKG_RELEASE:=1\\nPKGARCH:=all\\n\\ninclude $(INCLUDE_DIR)/package.mk", 1)
           path.write_text(content)
           PY
 
           grep -Fqx 'PKG_VERSION:=1.2.6' package/openrung-client/Makefile
           grep -Fqx 'PKG_VERSION:=1.2.6' package/luci-app-openrung/Makefile
           grep -Fq '$(DL_DIR)/openrung-client.bin' package/openrung-client/Makefile
+          grep -Fqx 'PKGARCH:=all' package/luci-app-openrung/Makefile
           test -s dl/openrung-client.bin
           test -s package/openrung-client/files/openrung.config
           test -s package/openrung-client/files/openrung.init
@@ -543,8 +537,9 @@ jobs:
           test -s package/openrung-client/files/openrung-passwall-guard
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung 25.12 APKv3 input verified: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung 25.12 APKv3 inputs verified: $OPENRUNG_RELEASE_TAG"
           echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
+          echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           echo "OpenRung package version: $OPENRUNG_VERSION"
 
           # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
