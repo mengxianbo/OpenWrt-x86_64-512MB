@@ -114,7 +114,9 @@ jobs:
           echo "OpenWrt 25.12 Rust toolchain: $RUST_VERSION"
           echo "RUST_VERSION=$RUST_VERSION" >> "$GITHUB_ENV"
 
-          # 固定本次自编译 Go 插件所用版本，并确认与 OpenWrt packages feed 的默认 Go 完全一致。
+          # OpenWrt 25.12 feed 自带 Go host 工具链，与 CI 独立源码构建工具链分开管理。
+          # MosDNS / Xray 通过 golang/host 使用 feed 自带版本；OpenRung / Lucky / usque
+          # 使用 actions/setup-go 安装的 Go 1.27.4，不要求两套工具链版本相同。
           GO_DEFAULTS="feeds/packages/lang/golang/golang-values.mk"
           test -s "$GO_DEFAULTS" || { echo "::error::OpenWrt Go version defaults missing"; exit 1; }
           GO_DEFAULT_VERSION="$(sed -n 's/^GO_DEFAULT_VERSION:=//p' "$GO_DEFAULTS" | head -n 1)"
@@ -122,12 +124,16 @@ jobs:
           test -s "$GO_MAKEFILE" || { echo "::error::OpenWrt default Go Makefile missing: $GO_MAKEFILE"; exit 1; }
           GO_VERSION_PATCH="$(sed -n 's/^GO_VERSION_PATCH:=//p' "$GO_MAKEFILE" | head -n 1)"
           OPENWRT_GO_VERSION="${GO_DEFAULT_VERSION}.${GO_VERSION_PATCH}"
-          test "$OPENWRT_GO_VERSION" = "1.27.4" || {
-            echo "::error::OpenWrt Go default $OPENWRT_GO_VERSION does not match the pinned source-build Go 1.27.4"
+          test -n "$OPENWRT_GO_VERSION" || { echo "::error::Cannot determine OpenWrt feed Go version"; exit 1; }
+          CI_GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
+          test "$CI_GO_VERSION" = "1.27.4" || {
+            echo "::error::Independent source-build Go must be 1.27.4, got $CI_GO_VERSION"
             exit 1
           }
-          echo "GO_BUILD_VERSION=$OPENWRT_GO_VERSION" >> "$GITHUB_ENV"
-          echo "OpenWrt 25.12 Go toolchain: $OPENWRT_GO_VERSION"
+          echo "GO_BUILD_VERSION=$CI_GO_VERSION" >> "$GITHUB_ENV"
+          echo "OPENWRT_GO_VERSION=$OPENWRT_GO_VERSION" >> "$GITHUB_ENV"
+          echo "Independent source-build Go toolchain: $CI_GO_VERSION"
+          echo "OpenWrt 25.12 feed Go host toolchain: $OPENWRT_GO_VERSION (managed independently)"
 
           # 集成 Argon 3.1.0 LuCI 主题，按 OpenWrt 25.12/APKv3 工具链重新打包。
           # 固定版本，避免上游 master 更新造成不可复现构建。
