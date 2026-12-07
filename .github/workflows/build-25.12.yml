@@ -949,6 +949,10 @@ jobs:
             -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
             -o -name '*wechatpush*.apk' -o -name '*openrung*.apk' \) \
             -exec cp -v {} release/ \; || true
+          # 每个预装插件的 APK 都必须单独收集到 Release，避免只发布固件而漏包。
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+            find openwrt/bin/packages -type f -name "${pkg}-*.apk" -exec cp -v {} release/ \\;
+          done
           test -n "$(find release -maxdepth 1 -type f -name '*.apk' -print -quit)" || {
             echo "::error::未收集到 APK 软件包构建产物"
             exit 1
