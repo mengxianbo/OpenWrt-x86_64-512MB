@@ -524,7 +524,7 @@ jobs:
           except ValueError:
               raise SystemExit("luci-app-openrung PKG_RELEASE anchor mismatch")
           lines.insert(index + 1, "PKGARCH:=all")
-          path.write_text("\\n".join(lines) + "\\n")
+          path.write_text(chr(10).join(lines) + chr(10))
           PY
 
           grep -Fqx 'PKG_VERSION:=1.2.6' package/openrung-client/Makefile
