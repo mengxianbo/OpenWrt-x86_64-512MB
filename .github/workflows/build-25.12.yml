@@ -230,7 +230,13 @@ jobs:
           if old_prepare not in content:
               raise SystemExit("Lucky Build/Prepare block differs from expected upstream v3.5.0")
           content = content.replace(old_prepare, new_prepare, 1)
-          if "PKGARCH:=all" in content or "LUCKY_ARCH" in content or "github.com/gdy666/lucky/releases/download" in content:
+          # 上游安装脚本会把 LUCKY_ARCH 写入 /usr/share/lucky/arch；
+          # 删除多架构预编译选择后，明确写入本次构建目标 x86_64。
+          arch_line = "\\techo '$(LUCKY_ARCH)' > $(1)/usr/share/lucky/arch"
+          if content.count(arch_line) != 1:
+              raise SystemExit("Lucky architecture metadata anchor mismatch")
+          content = content.replace(arch_line, "\\techo 'x86_64' > $(1)/usr/share/lucky/arch", 1)
+          if "PKGARCH:=all" in content or "LUCKY_ARCH:=" in content or "github.com/gdy666/lucky/releases/download" in content:
               raise SystemExit("Lucky prebuilt-release/architecture override remains")
           path.write_text(content)
           print("Lucky package now uses source-built x86_64 binary and target package architecture")
