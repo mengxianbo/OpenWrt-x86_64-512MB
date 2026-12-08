@@ -66,6 +66,12 @@ jobs:
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
+      - name: 安装 OpenRung 源码构建所需 Go 工具链
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.5"
+          cache: false
+
       - name: 配置软件源与集成 OpenRung
         run: |
           set -euxo pipefail
@@ -508,76 +514,84 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：直接集成指定正式 Release 的已验收 IPK，不再跟随 upstream/main 临时编译。
-          # Release 对应：OpenWrt 24.10.3 x86_64 / SO_MARK=0x4f52。
-          OPENRUNG_RELEASE_TAG="openrung-openwrt-24.10.3-x86_64-v1.2.6+515"
+          # OpenRung：从固定的官方生产源码提交重新编译，不再解包 24.10.3 IPK。
+          # 生产基线沿用 openwrt-openrung 仓库已验收的源码提交和 Linux 直连保护补丁。
           OPENRUNG_PACKAGE_COMMIT="4421fa857e03241f4db123431c282c0babb8acd3"
-          OPENRUNG_UPSTREAM_COMMIT="not-published-in-release-metadata"
+          OPENRUNG_UPSTREAM_COMMIT="9240c6aa1224dc39f998dbcd45a8f7974b1973c1"
           OPENRUNG_VERSION="1.2.6+515"
-          echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载正式 Release 的两个 IPK 与校验清单；只接受精确标签和稳定资产名。
-          mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
-          OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk IPK-SHA256SUMS; do
-            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
-              "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
-            test -s "/tmp/openrung-release/$asset"
-          done
-          cd /tmp/openrung-release
-          awk -v a="openrung-client_x86_64.ipk" -v b="luci-app-openrung_all.ipk" '
-            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b){print; found[n]=1} }
-            END { if(!found[a] || !found[b]) exit 2 }
-          ' IPK-SHA256SUMS > selected.sha256
-          sha256sum -c selected.sha256
-          gzip -t openrung-client_x86_64.ipk
-          gzip -t luci-app-openrung_all.ipk
-          for spec in "openrung-client_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_all.ipk:/tmp/openrung-luci-root"; do
-            asset="${spec%%:*}"
-            destination="${spec#*:}"
-            mkdir -p "$destination/ipk"
-            tar -xzf "$asset" -C "$destination/ipk"
-            test -s "$destination/ipk/data.tar.gz"
-            tar -xzf "$destination/ipk/data.tar.gz" -C "$destination"
-          done
-          cd "$GITHUB_WORKSPACE/openwrt"
-          test -s /tmp/openrung-client-root/usr/libexec/openrung-client.bin
-          test -x /tmp/openrung-client-root/usr/bin/openrung-client
-          test -s /tmp/openrung-client-root/etc/config/openrung
-          test -x /tmp/openrung-client-root/etc/init.d/openrung
-          test -x /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard
-          test -s /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua
-          test -s /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua
-
-          # 包装 Makefile / LuCI 元数据取自发布时对应的打包仓库提交。
+          # 固定打包仓库，取得官方生产版 service、guard、LuCI 和打包元数据。
           git init /tmp/openwrt-openrung
           git -C /tmp/openwrt-openrung remote add origin https://github.com/mengxianbo/openwrt-openrung.git
           git -C /tmp/openwrt-openrung fetch --depth 1 origin "$OPENRUNG_PACKAGE_COMMIT"
           git -C /tmp/openwrt-openrung checkout --detach FETCH_HEAD
           test "$(git -C /tmp/openwrt-openrung rev-parse HEAD)" = "$OPENRUNG_PACKAGE_COMMIT"
+
+          # 从官方 OpenRung 源码提交构建 Linux amd64 客户端。
+          git init /tmp/openrung-upstream
+          git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
+          git -C /tmp/openrung-upstream fetch --depth 1 origin "$OPENRUNG_UPSTREAM_COMMIT"
+          git -C /tmp/openrung-upstream checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/openrung-upstream rev-parse HEAD)" = "$OPENRUNG_UPSTREAM_COMMIT"
+
+          # 与 OpenRung 原仓库正式构建流程一致：应用 0x4f52 生产保护补丁。
+          python3 /tmp/openwrt-openrung/scripts/patch_openrung_linux_direct.py /tmp/openrung-upstream
+          cd /tmp/openrung-upstream
+          gofmt -w \
+            cmd/client/host.go \
+            cmd/client/headless.go \
+            cmd/client/tui.go \
+            cmd/client/socket_protection_linux.go \
+            cmd/client/socket_protection_other.go \
+            cmd/client/socket_protection_linux_test.go \
+            cmd/client/singbox_socket_mark_linux_test.go \
+            internal/enginepunch/enginepunch.go \
+            internal/punch/session.go \
+            internal/punch/socket_protection.go \
+            internal/punch/socket_protection_test.go \
+            connectcore/client/singbox_config.go \
+            connectcore/client/singbox_config_test.go
+          python3 /tmp/openwrt-openrung/scripts/sync_openrung_singbox_goldens.py .
+
+          # 真正执行 TCP/UDP SO_MARK 测试；不以 mock 或跳过测试代替。
+          sudo env PATH="$PATH" CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test ./cmd/client ./internal/punch ./internal/enginepunch
+          (cd connectcore && env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test ./...)
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -tags 'with_utls,with_external_windivert' \
+            -ldflags='-s -w' \
+            -o /tmp/openrung-client \
+            ./cmd/client
+          file /tmp/openrung-client
+          test -s /tmp/openrung-client
+          readelf -h /tmp/openrung-client | grep -F 'Advanced Micro Devices X86-64'
+          if readelf -d /tmp/openrung-client 2>/dev/null | grep -q '(NEEDED)'; then
+            echo "::error::OpenRung client unexpectedly has dynamic library dependencies"
+            exit 1
+          fi
+
+          # 将原仓库的生产打包文件与 LuCI 页面原样集成；只替换客户端二进制为本次源码构建产物。
           install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
           install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
           mkdir -p package/openrung-client package/luci-app-openrung
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
-
-          # 客户端二进制与 LuCI 页面直接取自已发布并通过 SHA256 校验的正式 IPK。
           mkdir -p package/openrung-client/files
-          install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-client.bin package/openrung-client/files/openrung-client.bin
-          install -m 0755 /tmp/openrung-client-root/usr/bin/openrung-client package/openrung-client/files/openrung-client-wrapper
-          install -m 0644 /tmp/openrung-client-root/etc/config/openrung package/openrung-client/files/openrung.config
-          install -m 0755 /tmp/openrung-client-root/etc/init.d/openrung package/openrung-client/files/openrung.init
-          install -m 0644 /tmp/openrung-client-root/usr/share/openrung/LICENSE package/openrung-client/files/LICENSE
-          install -m 0644 /tmp/openrung-client-root/usr/share/openrung/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
-          install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard package/openrung-client/openrung-passwall-guard
-          install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua package/luci-app-openrung/controller.lua
-          install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua package/luci-app-openrung/openrung.lua
+          install -m 0755 /tmp/openrung-client package/openrung-client/files/openrung-client.bin
+          install -m 0644 /tmp/openrung-upstream/LICENSE package/openrung-client/files/LICENSE
+          install -m 0644 /tmp/openrung-upstream/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-client-wrapper package/openrung-client/files/openrung-client-wrapper
+          install -m 0644 /tmp/openwrt-openrung/package/openrung-client/openrung.config package/openrung-client/files/openrung.config
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung.init package/openrung-client/files/openrung.init
+          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-passwall-guard package/openrung-client/openrung-passwall-guard
+          install -m 0644 /tmp/openwrt-openrung/package/luci-app-openrung/controller.lua package/luci-app-openrung/controller.lua
+          install -m 0644 /tmp/openwrt-openrung/package/luci-app-openrung/openrung.lua package/luci-app-openrung/openrung.lua
 
-          # 将固件内生成的包版本标记为与正式 Release 完全一致，便于 opkg 核验。
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/openrung-client/Makefile
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/luci-app-openrung/Makefile
           grep -Fqx "PKG_VERSION:=$OPENRUNG_VERSION" package/openrung-client/Makefile
@@ -585,9 +599,9 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung formal Release integrated: $OPENRUNG_RELEASE_TAG"
-          echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
-          echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
+          echo "OpenRung source build integrated for OpenWrt 25.12.6"
+          echo "OpenRung packaging source commit: $OPENRUNG_PACKAGE_COMMIT"
+          echo "OpenRung upstream source commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
