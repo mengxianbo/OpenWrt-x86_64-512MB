@@ -6,7 +6,7 @@
 ## 固件目标
 
 - 架构：x86_64 / x86_64 generic
-- 固件版本：OpenWrt 24.10.3（可在工作流中调整）
+- 固件版本：OpenWrt 25.12.6（稳定版）
 - 软件包可写空间规划：512MB（不是内存/RAM限制）
 - 输出：x86_64 combined 镜像（BIOS/传统启动）与 EFI 镜像（UEFI，若上游目标提供）
 - 自动构建：GitHub Actions
@@ -14,7 +14,7 @@
 
 ## 界面主题与语言
 
-- 默认使用 Argon 主题（固定上游 v3.1.0，适配 OpenWrt 24.10.3），采用接近 iStoreOS 的卡片式管理界面。
+- 默认使用 Argon 主题（固定上游 v3.1.0，保留现有 LuCI 布局），采用接近 iStoreOS 的卡片式管理界面。
 - 首次启动自动设置 LuCI 语言为简体中文（`zh_cn`），并默认启用 Argon；内置 LuCI 基础中文包及可用插件中文包。
 
 ## 内置插件
@@ -24,12 +24,14 @@
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | AdGuard Home | 官方 `v1.1.0-b.1` x86_64 预编译版；首次打开网页管理界面使用安装向导设置管理员账号和密码 |
 | Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
-| OpenRung | 固定集成正式 Release `1.2.5+9240c6aa.13af89a2`（OpenWrt 24.10.3 x86_64）；客户端与 LuCI 页面直接取自已发布 IPK，SHA256 校验后纳入固件；SO_MARK 为 `0x4f52` |
+| OpenRung | 固定集成正式 Release `1.2.6+515`（保持现有 OpenRung 客户端与界面逻辑）；客户端与 LuCI 页面直接取自已发布 IPK，SHA256 校验后纳入固件；SO_MARK 为 `0x4f52` |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
+| mwan3 nftables | 基于 nftables 的多 WAN 负载均衡与故障切换（LuCI 包名为 `luci-app-mwan3`） |
+| Syncdial | 多拨/虚拟 WAN 配置管理 |
+| 网页版终端 | LuCI TTYD 网页终端 |
 | AirPlay2 | AirPlay 2 音频接收 |
-| WARP-MASQUE | Cloudflare WARP MASQUE 本机 SOCKS5 / HTTP 代理（默认 127.0.0.1:32500 / 32511，不创建 TUN、不接管默认路由） |
 | MosDNS | DNS 分流与解析 |
 | WeChatPush | 微信推送 |
 
@@ -58,7 +60,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 已作为固件内置软件包构建（源码固定到提交 `e59718d92e6fddd81d397ae05c9d067738ad1a5a`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung 固定使用正式 Release [`1.2.5+9240c6aa.13af89a2`](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-openwrt-24.10.3-x86_64-v1.2.5%2B9240c6aa.13af89a2)：构建时下载客户端与 LuCI 两个 IPK，按 `IPK-SHA256SUMS` 校验，再从包内提取文件纳入固件；不会跟随 upstream/main 自动漂移。
+5. 固件成功后打开 **Releases** 下载固件、插件 APK 和 SHA256 校验文件。本版不包含 WARP-MASQUE。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung 固定使用正式 Release [`1.2.5+9240c6aa.13af89a2`](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-openwrt-24.10.3-x86_64-v1.2.5%2B9240c6aa.13af89a2)：构建时下载客户端与 LuCI 两个 IPK，按 `IPK-SHA256SUMS` 校验，再从包内提取文件纳入固件；不会跟随 upstream/main 自动漂移。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
 
@@ -79,7 +81,7 @@ Passwall 固定使用上游 **25.4.1**，节点列表默认显示服务器 IP（
 
 ## 手动触发参数
 
-工作流支持选择 OpenWrt 源码版本、是否清理缓存，以及是否发布 Release。默认使用 OpenWrt 24.10.3，并在成功后发布。
+工作流支持选择 OpenWrt 源码版本、是否清理缓存，以及是否发布 Release。默认使用 OpenWrt 25.12.6，并在成功后发布。
 
 ## 目录结构
 

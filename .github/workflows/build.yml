@@ -6,7 +6,7 @@ on:
       openwrt_version:
         description: OpenWrt 源码版本
         required: true
-        default: v24.10.8
+        default: v25.12.6
       clean_build:
         description: 清理编译缓存
         type: boolean
@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
-      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v24.10.8' }}
+      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
       ROOTFS_PARTSIZE: "512"
 
     steps:
@@ -56,12 +56,6 @@ jobs:
             file wget curl ccache xsltproc libelf-dev device-tree-compiler \
             ecj fastjar java-propose-classpath
           sudo timedatectl set-timezone UTC
-
-      - name: 安装 Go 构建环境
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.3'
-          cache: false
 
       - name: 检出 OpenWrt 官方源码
         run: |
@@ -84,13 +78,17 @@ jobs:
           cat >> feeds.conf.default <<'EOF'
           src-git kenzo https://github.com/kenzok8/openwrt-packages.git
           src-git small https://github.com/kenzok8/small.git
+          src-git mwan3nft https://github.com/Canary233/luci-app-mwan3-nft.git
           EOF
 
           ./scripts/feeds update -a
+          # 固定支持 OpenWrt 25.12 / kernel 6.12 的 nftables mwan3 feed。
+          MWAN3_NFT_COMMIT="0c008338d3e8213d99ef5995f5eb00d51f6f6c07"
+          git -C feeds/mwan3nft checkout --detach "$MWAN3_NFT_COMMIT"
+          test "$(git -C feeds/mwan3nft rev-parse HEAD)" = "$MWAN3_NFT_COMMIT"
 
-          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
-          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
-          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
+          # Rust 构建固定使用本机 LLVM，避免 CI 环境下载 CI LLVM 引发构建失败。
+          # OpenWrt 25.12 分支默认设置 llvm.download-ci-llvm=false；保留幂等核验。
           RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
           if [ -f "$RUST_MAKEFILE" ]; then
             sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
@@ -104,7 +102,7 @@ jobs:
             exit 1
           fi
 
-          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
+          # 保留 Argon 3.1.0 主题与现有 LuCI 界面布局；本次只迁移基础系统版本。
           # 固定版本，避免上游 master 更新造成不可复现构建。
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
@@ -125,14 +123,32 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
+          # 用 25.12 专用 nftables 版替换官方 iptables mwan3。
+          # 上游 LuCI 包实际名称为 luci-app-mwan3（不是独立的 -nft 包名）。
+          ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
+          rm -f package/feeds/packages/mwan3 package/feeds/luci/luci-app-mwan3
+          rm -f package/feeds/mwan3nft/mwan3 package/feeds/mwan3nft/luci-app-mwan3
+          ./scripts/feeds install -p mwan3nft mwan3 luci-app-mwan3
+          ./scripts/feeds install -p luci luci-app-ttyd
+          test -s feeds/mwan3nft/mwan3/Makefile
+          test -s feeds/mwan3nft/luci-app-mwan3/Makefile
+          grep -Fq '+mwan3' feeds/mwan3nft/luci-app-mwan3/Makefile
+
+          # luci-app-syncdial 保留上游原版源码；依赖由上面的 nftables mwan3 LuCI 包满足。
+          SYNC_DIAL_COMMIT="e3afc425a979d4b1f3cf881dc6e8777d6b4370c8"
+          git clone https://github.com/GuoBaoqi/luci-app-syncdial.git package/luci-app-syncdial
+          git -C package/luci-app-syncdial checkout --detach "$SYNC_DIAL_COMMIT"
+          test "$(git -C package/luci-app-syncdial rev-parse HEAD)" = "$SYNC_DIAL_COMMIT"
+          test -s package/luci-app-syncdial/Makefile
+          grep -Fq '+luci-app-mwan3' package/luci-app-syncdial/Makefile
+
           # 从 feed 和安装链接中彻底移除 AdGuardHome，避免被依赖或后续配置误选。
           rm -rf package/feeds/kenzo/luci-app-adguardhome package/feeds/kenzo/adguardhome \
             feeds/kenzo/luci-app-adguardhome feeds/kenzo/adguardhome package/adguardhome
           test ! -e package/feeds/kenzo/luci-app-adguardhome
           test ! -e package/feeds/kenzo/adguardhome
 
-          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
-          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
+          # 保留 QuickFile 2.0.9 原版本与 Cargo.lock；仅跳过依赖声明中的 MSRV 元数据检查，
           # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
           QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
           test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
@@ -145,7 +161,7 @@ jobs:
           fi
           grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
 
-          # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
+          # LuCI 翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
@@ -176,7 +192,7 @@ jobs:
           print("Lucky pinned: upstream v2.27.2; x86_64 official SHA256 verified")
           PY
 
-          # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
+          # 固定已验证的 MosDNS 版本与依赖补丁集合，避免 feed 漂移；
           python3 - <<'PY'
           from pathlib import Path
 
@@ -273,8 +289,7 @@ jobs:
           PY
 
           # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
-          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
-          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
+          # 保留现有 Passwall 配套 Xray 25.2.21 版本；运行时计算源码包 SHA256，避免硬编码错误哈希。
           python3 - <<'PY'
           from pathlib import Path
           import hashlib
@@ -575,55 +590,6 @@ jobs:
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
-          # 集成 WARP-MASQUE v2.3.1 正式版；保留其完整生产版 SO_MARK 与 PassWall 隔离实现。
-          WARP_MASQUE_TAG="v2.3.1"
-          git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
-          WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
-          git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
-
-          # 使用 v2.3.1 自带的固定补丁：外层 QUIC/TCP 均应用 SO_MARK，
-          # 并在隧道运行期间验证 WAN 路由；先运行标记套接字测试再构建正式二进制。
-          python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
-          (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-            GOMODCACHE="$RUNNER_TEMP/go-mod-root" GOCACHE="$RUNNER_TEMP/go-cache-root" \
-            go test ./api -run 'TestMarked' -count=1)
-
-          # Go 依赖下载/编译遇到临时网络错误时最多重试 3 次。
-          go_build_retry() {
-            local attempt=1
-            while [ "$attempt" -le 3 ]; do
-              echo "Go build attempt $attempt/3: $*"
-              if "$@"; then
-                return 0
-              fi
-              if [ "$attempt" -lt 3 ]; then
-                echo "Go build failed; retrying in 5 seconds..."
-                sleep 5
-              fi
-              attempt=$((attempt + 1))
-            done
-            echo "::error::Go build failed after 3 attempts"
-            return 1
-          }
-
-          (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
-          mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
-          mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
-          mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
-          install -m 0755 /tmp/usque-bin package/warp-masque/files/usr/bin/usque
-          install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
-          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
-          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
-          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-passwall-guard package/warp-masque/files/usr/libexec/warp-masque-passwall-guard
-          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-runner package/warp-masque/files/usr/libexec/warp-masque-runner
-          install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
-          install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
-          install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
-          install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
-          install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
-          echo "WARP_MASQUE_TAG=$WARP_MASQUE_TAG" >> "$GITHUB_ENV"
-          echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
-
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
         working-directory: openwrt
         shell: bash
@@ -839,7 +805,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-mosdns luci-app-serverchan luci-theme-argon mwan3 luci-app-mwan3 luci-app-syncdial ttyd luci-app-ttyd"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -933,18 +899,19 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.ipk'  -o -name '*turboacc*.ipk' \
-            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
-            -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' \
-            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
-            -o -name '*wechatpush*.ipk' \) \
+            \( -name '*passwall*.apk'  -o -name '*turboacc*.apk' \
+            -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
+            -o -name '*watchcat*.apk' -o -name '*mosdns*.apk' \
+            -o -name '*serverchan*.apk' -o -name '*syncdial*.apk' \
+            -o -name '*mwan3*.apk' -o -name '*ttyd*.apk' \
+            -o -name '*wechatpush*.apk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-mosdns luci-app-serverchan luci-theme-argon mwan3 luci-app-mwan3 luci-app-syncdial ttyd luci-app-ttyd; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -965,6 +932,13 @@ jobs:
             fi
           done
           echo "最终 manifest 已确认不包含 AdGuardHome / AirPlay 2 及音频组件"
+          for pkg in warp-masque luci-app-warp-masque; do
+            if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::WARP-MASQUE 不应进入 25.12.6 固件：$pkg"
+              exit 1
+            fi
+          done
+          echo "WARP-MASQUE exclusion verified in final manifest"
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
@@ -973,8 +947,6 @@ jobs:
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
-          WARP-MASQUE release: $WARP_MASQUE_TAG
-          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           Passwall version: 25.4.1
@@ -982,7 +954,7 @@ jobs:
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Lucky version: 2.27.2 (official x86_64 release binary)
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, MosDNS, WeChatPush, mwan3 nftables + LuCI, Syncdial, Web terminal (ttyd)
           Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
@@ -1011,14 +983,13 @@ jobs:
             - Lucky：2.27.2（官方 x86_64 稳定版，替换已确认启动崩溃的 3.5.0）
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
-            - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }}（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
             - 根文件系统分区规划：512MB
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、MosDNS、WeChatPush、mwan3 nftables、Syncdial、网页版终端（ttyd）
             - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
-            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+            WARP-MASQUE 不包含在本版中。请下载后核对 SHA256SUMS；首次启动请通过控制台确认网卡与启动模式。
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
