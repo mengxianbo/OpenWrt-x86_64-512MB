@@ -269,6 +269,44 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
 
+          # OpenWrt 25.12 ships Boost 1.90: Boost.System is header-only and no
+          # longer has a separate boost-system package. Keep program_options linked.
+          TROJAN_PLUS_DIR="package/passwall-packages/trojan-plus"
+          TROJAN_PLUS_MAKEFILE="$TROJAN_PLUS_DIR/Makefile"
+          test -s "$TROJAN_PLUS_MAKEFILE" || {
+            echo "::error::Passwall trojan-plus Makefile missing"
+            exit 1
+          }
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("package/passwall-packages/trojan-plus/Makefile")
+          content = path.read_text()
+          old_dep = "+boost +boost-system +boost-program_options"
+          new_dep = "+boost +boost-program_options"
+          if content.count(old_dep) != 1:
+              raise SystemExit("错误：trojan-plus Boost 依赖锚点异常，拒绝修改")
+          content = content.replace(old_dep, new_dep, 1)
+          if content.count("PKG_RELEASE:=2") != 1:
+              raise SystemExit("错误：trojan-plus Release 锚点异常，拒绝修改")
+          content = content.replace("PKG_RELEASE:=2", "PKG_RELEASE:=3", 1)
+          path.write_text(content)
+          PY
+          mkdir -p "$TROJAN_PLUS_DIR/patches"
+          cat > "$TROJAN_PLUS_DIR/patches/100-boost-system-header-only.patch" <<'PATCH'
+          --- a/CMakeLists.txt
+          +++ b/CMakeLists.txt
+          @@ -1,4 +1,4 @@
+          -    find_package(Boost 1.66.0 REQUIRED COMPONENTS system program_options)
+          +    find_package(Boost 1.66.0 REQUIRED COMPONENTS program_options)
+               include_directories(${Boost_INCLUDE_DIR})
+               target_link_libraries(trojan ${Boost_LIBRARIES})
+          PATCH
+          grep -Fqx 'PKG_RELEASE:=3' <(grep '^PKG_RELEASE:=' "$TROJAN_PLUS_MAKEFILE")
+          grep -Fqx 'DEPENDS:= \' "$TROJAN_PLUS_MAKEFILE" || true
+          grep -Fq '+boost-program_options' "$TROJAN_PLUS_MAKEFILE"
+          ! grep -Fq '+boost-system' "$TROJAN_PLUS_MAKEFILE"
+          echo "trojan-plus: Boost.System uses Boost 1.90 header-only implementation; program_options retained"
+
           # simple-obfs 固定提交包含 libcork 子模块。当前 Passwall feed 中的旧 PKG_MIRROR_HASH
           # 与 OpenWrt download.pl 对该固定提交及其子模块生成的归档不一致。
           # 仅更新经本次失败日志实际生成并校验的源码归档 SHA256；不改源码提交、不跳过校验、不移除插件。
