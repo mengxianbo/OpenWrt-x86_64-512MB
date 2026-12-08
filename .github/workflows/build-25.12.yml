@@ -917,9 +917,13 @@ jobs:
           cd openwrt
           MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
           test -f "$MAKEFILE"
-          grep -q '^PKG_VERSION:=26.12.1
-          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
-          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          grep -Fqx 'PKG_VERSION:=26.12.1' "$MAKEFILE" || {
+            echo "::error::Passwall version is not the pinned 26.12.1 release"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "74103b6b1f790a7afa64f8bf4bcd0a4030e4df0e"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "009e8168cbbe1262f6cb65a385a28c9b1d82ae66"
           echo "Passwall LuCI version: 26.12.1"
           echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
           echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
