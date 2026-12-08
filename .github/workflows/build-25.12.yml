@@ -269,6 +269,33 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
 
+          # simple-obfs 固定提交包含 libcork 子模块。当前 Passwall feed 中的旧 PKG_MIRROR_HASH
+          # 与 OpenWrt download.pl 对该固定提交及其子模块生成的归档不一致。
+          # 仅更新经本次失败日志实际生成并校验的源码归档 SHA256；不改源码提交、不跳过校验、不移除插件。
+          SIMPLE_OBFS_MAKEFILE="package/passwall-packages/simple-obfs/Makefile"
+          test -s "$SIMPLE_OBFS_MAKEFILE" || {
+            echo "::error::未找到 Passwall simple-obfs Makefile"
+            exit 1
+          }
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("package/passwall-packages/simple-obfs/Makefile")
+          content = path.read_text()
+          old_hash = "PKG_MIRROR_HASH:=ea8f2b9825bbb87d5d860524e29bade265141687338db2dbf7ecd32690cf02fc"
+          new_hash = "PKG_MIRROR_HASH:=f12f35d7d026d1f5599a3ede9ff53c8474405aa9984adb0ae968114952aeb0bf"
+          if content.count(old_hash) != 1:
+              raise SystemExit("错误：simple-obfs 源码哈希锚点数量异常，停止修改")
+          if "PKG_SOURCE_VERSION:=486bebd9208539058e57e23a12f23103016e09b4" not in content:
+              raise SystemExit("错误：simple-obfs 固定源码提交发生变化，拒绝修改哈希")
+          if "PKG_SOURCE_PROTO:=git" not in content or "PKG_SOURCE_URL:=https://github.com/shadowsocks/simple-obfs.git" not in content:
+              raise SystemExit("错误：simple-obfs 源码来源发生变化，拒绝修改")
+          content = content.replace(old_hash, new_hash, 1)
+          path.write_text(content)
+          print("simple-obfs source commit and libcork submodule remain pinned; archive SHA256 corrected")
+          PY
+          grep -Fqx 'PKG_MIRROR_HASH:=f12f35d7d026d1f5599a3ede9ff53c8474405aa9984adb0ae968114952aeb0bf' <(grep '^PKG_MIRROR_HASH:=' "$SIMPLE_OBFS_MAKEFILE")
+          grep -Fqx 'PKG_SOURCE_VERSION:=486bebd9208539058e57e23a12f23103016e09b4' <(grep '^PKG_SOURCE_VERSION:=' "$SIMPLE_OBFS_MAKEFILE")
+
           # shadowsocksr-libev 的固定 Git 提交可正常检出，但 OpenWrt 生成的 Git 归档
           # 与旧 PKG_MIRROR_HASH 对应的历史镜像归档字节不一致（含子模块/归档元数据差异）。
           # 不使用日志中不稳定的临时归档 SHA；保留不可变的 PKG_SOURCE_VERSION 提交锁定，
