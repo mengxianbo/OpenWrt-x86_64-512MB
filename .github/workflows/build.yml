@@ -575,14 +575,20 @@ jobs:
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
-          # 集成用户自己的 WARP-MASQUE OpenWrt 软件包，固定到已核验提交。
-          WARP_MASQUE_COMMIT="e59718d92e6fddd81d397ae05c9d067738ad1a5a"
-          git clone https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
-          git -C /tmp/WARP-MASQUE checkout "$WARP_MASQUE_COMMIT"
+          # 集成 WARP-MASQUE v2.3.1 正式版；保留其完整生产版 SO_MARK 与 PassWall 隔离实现。
+          WARP_MASQUE_TAG="v2.3.1"
+          git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
+          WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
           git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
 
+          # 使用 v2.3.1 自带的固定补丁：外层 QUIC/TCP 均应用 SO_MARK，
+          # 并在隧道运行期间验证 WAN 路由；先运行标记套接字测试再构建正式二进制。
+          python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
+          (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            GOMODCACHE="$RUNNER_TEMP/go-mod-root" GOCACHE="$RUNNER_TEMP/go-cache-root" \
+            go test ./api -run 'TestMarked' -count=1)
+
           # Go 依赖下载/编译遇到临时网络错误时最多重试 3 次。
-          # 该函数定义在当前 GitHub Actions run: 块内，避免调用未定义函数导致 exit 127。
           go_build_retry() {
             local attempt=1
             while [ "$attempt" -le 3 ]; do
@@ -608,11 +614,14 @@ jobs:
           install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
           install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
           install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-passwall-guard package/warp-masque/files/usr/libexec/warp-masque-passwall-guard
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-runner package/warp-masque/files/usr/libexec/warp-masque-runner
           install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
           install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
           install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
           install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
           install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
+          echo "WARP_MASQUE_TAG=$WARP_MASQUE_TAG" >> "$GITHUB_ENV"
           echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
 
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
@@ -964,6 +973,7 @@ jobs:
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          WARP-MASQUE release: $WARP_MASQUE_TAG
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
@@ -1001,7 +1011,7 @@ jobs:
             - Lucky：2.27.2（官方 x86_64 稳定版，替换已确认启动崩溃的 3.5.0）
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
-            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }}（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
             - 根文件系统分区规划：512MB
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
