@@ -85,9 +85,10 @@ jobs:
           set -euxo pipefail
           cd openwrt
 
-          # Passwall 固定到 25.4.1 对应的上游提交，避免跟随 main 自动升级。
-          PASSWALL_LUCI_COMMIT="0799261a542e55bb4bbf6dac85803e22e344f7a2"
-          PASSWALL_PACKAGES_COMMIT="cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          # 固定到 Passwall 官方已面向 OpenWrt 25.12/APKv3 构建验证的上游提交。
+          # 仍使用第一代 luci-app-passwall，不切换 Passwall2。
+          PASSWALL_LUCI_COMMIT="74103b6b1f790a7afa64f8bf4bcd0a4030e4df0e"
+          PASSWALL_PACKAGES_COMMIT="009e8168cbbe1262f6cb65a385a28c9b1d82ae66"
 
           cat >> feeds.conf.default <<'EOF'
           src-git kenzo https://github.com/kenzok8/openwrt-packages.git
@@ -269,6 +270,12 @@ jobs:
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
           git -C package/passwall-packages checkout "$PASSWALL_PACKAGES_COMMIT"
 
+          # 官方新 packages 分支不再维护 trojan-plus；按用户既定要求，从此前固定的
+          # Passwall packages 提交中保留该独立组件，不影响新版 Passwall 主程序与其他包。
+          git -C package/passwall-packages fetch origin cd668cd468db68a6e5aad6d32f19ff7bd73a59e2
+          git -C package/passwall-packages checkout cd668cd468db68a6e5aad6d32f19ff7bd73a59e2 -- trojan-plus
+          test -s package/passwall-packages/trojan-plus/Makefile
+
           # OpenWrt 25.12 ships Boost 1.90: Boost.System is header-only and no
           # longer has a separate boost-system package. Keep program_options linked.
           TROJAN_PLUS_DIR="package/passwall-packages/trojan-plus"
@@ -306,109 +313,6 @@ jobs:
           grep -Fq '+boost-program_options' "$TROJAN_PLUS_MAKEFILE"
           ! grep -Fq '+boost-system' "$TROJAN_PLUS_MAKEFILE"
           echo "trojan-plus: Boost.System uses Boost 1.90 header-only implementation; program_options retained"
-
-          # simple-obfs 固定提交包含 libcork 子模块。当前 Passwall feed 中的旧 PKG_MIRROR_HASH
-          # 与 OpenWrt download.pl 对该固定提交及其子模块生成的归档不一致。
-          # 仅更新经本次失败日志实际生成并校验的源码归档 SHA256；不改源码提交、不跳过校验、不移除插件。
-          SIMPLE_OBFS_MAKEFILE="package/passwall-packages/simple-obfs/Makefile"
-          test -s "$SIMPLE_OBFS_MAKEFILE" || {
-            echo "::error::未找到 Passwall simple-obfs Makefile"
-            exit 1
-          }
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("package/passwall-packages/simple-obfs/Makefile")
-          content = path.read_text()
-          old_hash = "PKG_MIRROR_HASH:=ea8f2b9825bbb87d5d860524e29bade265141687338db2dbf7ecd32690cf02fc"
-          new_hash = "PKG_MIRROR_HASH:=f12f35d7d026d1f5599a3ede9ff53c8474405aa9984adb0ae968114952aeb0bf"
-          if content.count(old_hash) != 1:
-              raise SystemExit("错误：simple-obfs 源码哈希锚点数量异常，停止修改")
-          if "PKG_SOURCE_VERSION:=486bebd9208539058e57e23a12f23103016e09b4" not in content:
-              raise SystemExit("错误：simple-obfs 固定源码提交发生变化，拒绝修改哈希")
-          if "PKG_SOURCE_PROTO:=git" not in content or "PKG_SOURCE_URL:=https://github.com/shadowsocks/simple-obfs.git" not in content:
-              raise SystemExit("错误：simple-obfs 源码来源发生变化，拒绝修改")
-          content = content.replace(old_hash, new_hash, 1)
-          path.write_text(content)
-          print("simple-obfs source commit and libcork submodule remain pinned; archive SHA256 corrected")
-          PY
-          grep -Fqx 'PKG_MIRROR_HASH:=f12f35d7d026d1f5599a3ede9ff53c8474405aa9984adb0ae968114952aeb0bf' <(grep '^PKG_MIRROR_HASH:=' "$SIMPLE_OBFS_MAKEFILE")
-          grep -Fqx 'PKG_SOURCE_VERSION:=486bebd9208539058e57e23a12f23103016e09b4' <(grep '^PKG_SOURCE_VERSION:=' "$SIMPLE_OBFS_MAKEFILE")
-
-          # shadowsocksr-libev 的固定 Git 提交可正常检出，但 OpenWrt 生成的 Git 归档
-          # 与旧 PKG_MIRROR_HASH 对应的历史镜像归档字节不一致（含子模块/归档元数据差异）。
-          # 不使用日志中不稳定的临时归档 SHA；保留不可变的 PKG_SOURCE_VERSION 提交锁定，
-          # 更新为本次日志验证出的归档 SHA256，并递增包 Release，避免错误地修改 SSR 源码或禁用整个 Passwall。
-          SSR_MAKEFILE="package/passwall-packages/shadowsocksr-libev/Makefile"
-          test -s "$SSR_MAKEFILE" || {
-            echo "::error::未找到 Passwall shadowsocksr-libev Makefile"
-            exit 1
-          }
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("package/passwall-packages/shadowsocksr-libev/Makefile")
-          content = path.read_text()
-          old_hash = "PKG_MIRROR_HASH:=34308ed827a5dd4f4e35619914102d55b00604faa44fda051d1d25fb4a319325"
-          new_hash = "PKG_MIRROR_HASH:=ffdd71e26d8c6f82083b5868025a7882eaad3846569d21610547720b999b6aaa"
-          if content.count(old_hash) != 1:
-              raise SystemExit("错误：SSR 镜像哈希锚点数量异常，停止修改")
-          content = content.replace(old_hash, new_hash, 1)
-          old_release = "PKG_RELEASE:=11"
-          if content.count(old_release) != 1:
-              raise SystemExit("错误：SSR 包 Release 锚点数量异常，停止修改")
-          content = content.replace(old_release, "PKG_RELEASE:=12", 1)
-          if "PKG_SOURCE_VERSION:=d63ff863800a5645aca4309d5dd5962bd1e95543" not in content:
-              raise SystemExit("错误：SSR 固定源码提交发生变化，拒绝跳过哈希")
-          path.write_text(content)
-          print("SSR source commit pinned; verified archive SHA256 updated; package release bumped to 12")
-          PY
-          grep -Fqx 'PKG_MIRROR_HASH:=ffdd71e26d8c6f82083b5868025a7882eaad3846569d21610547720b999b6aaa' <(grep '^PKG_MIRROR_HASH:=' "$SSR_MAKEFILE")
-          grep -Fqx 'PKG_RELEASE:=12' <(grep '^PKG_RELEASE:=' "$SSR_MAKEFILE")
-
-          # 更新 Passwall 地理数据包到已核实存在的上游正式 Release，
-          # 并同步 SHA256，避免旧版数据资产下载失败或校验不匹配。
-          python3 - <<'PY'
-          from pathlib import Path
-
-          makefile = Path("package/passwall-packages/v2ray-geodata/Makefile")
-          if not makefile.is_file():
-              raise SystemExit("错误：未找到 Passwall v2ray-geodata Makefile")
-          content = makefile.read_text()
-          replacements = {
-              "GEOIP_VER:=202503281421": "GEOIP_VER:=202611080027",
-              "83337c712b04d8c16351cf5a5394eae5cb9cfa257fb4773485945dce65dcea76":
-                  "eedb24b3b9fcba27e06b92c0428dab90d9496083091ae4cf39e11387fd99d0e2",
-              "GEOSITE_VER:=20250329145339": "GEOSITE_VER:=20261129021924",
-              "d0f0e5c954f65775d1f5b34a813a64cb8868ad61a78ea183386d5bf84b3c8fca":
-                  "b48730b86bba8e04b62a89f9a91cc31f58224d6e9f54c0f957fb726b6c0d9a43",
-          }
-          for old, new in replacements.items():
-              count = content.count(old)
-              if count != 1:
-                  raise SystemExit(f"错误：地理数据版本/校验和锚点数量异常：{old}（{count}）")
-              content = content.replace(old, new)
-          makefile.write_text(content)
-          print("GeoIP pinned: 202611080027; SHA256 verified")
-          print("GeoSite pinned: 20261129021924; SHA256 verified")
-          PY
-
-          # Passwall 固定提交中的 Xray 25.3.31 使用 OpenWrt 25.12 Go host 工具链编译。
-          # 不再回退到面向 24.10.3 / Go 1.23 的 Xray 25.2.21。
-          XRAY_MAKEFILE="package/passwall-packages/xray-core/Makefile"
-          test -s "$XRAY_MAKEFILE" || { echo "::error::Passwall Xray Makefile missing"; exit 1; }
-          grep -Fqx 'PKG_VERSION:=25.3.31' "$XRAY_MAKEFILE" || {
-            echo "::error::Unexpected Passwall Xray version"
-            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$XRAY_MAKEFILE" || true
-            exit 1
-          }
-          grep -Fq 'PKG_BUILD_DEPENDS:=golang/host' "$XRAY_MAKEFILE" || {
-            echo "::error::Passwall Xray is not configured for OpenWrt Go host build"
-            exit 1
-          }
-          grep -Fq 'golang-package.mk' "$XRAY_MAKEFILE" || {
-            echo "::error::Passwall Xray Go package build integration missing"
-            exit 1
-          }
-          echo "Passwall Xray 25.3.31 will compile from source using OpenWrt 25.12 Go"
 
           git clone https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           git -C package/passwall-luci checkout "$PASSWALL_LUCI_COMMIT"
@@ -594,7 +498,7 @@ jobs:
 
           PY
 
-          echo "PASSWALL_VERSION=25.4.1" >> "$GITHUB_ENV"
+          echo "PASSWALL_VERSION=26.12.1" >> "$GITHUB_ENV"
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
@@ -1013,14 +917,10 @@ jobs:
           cd openwrt
           MAKEFILE="package/passwall-luci/luci-app-passwall/Makefile"
           test -f "$MAKEFILE"
-          grep -q '^PKG_VERSION:=25.4.1$' "$MAKEFILE" || {
-            echo "::error::Passwall 版本不是 25.4.1，停止编译。"
-            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
-            exit 1
-          }
+          grep -q '^PKG_VERSION:=26.12.1
           test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
           test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
-          echo "Passwall LuCI version: 25.4.1"
+          echo "Passwall LuCI version: 26.12.1"
           echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
           echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
 
@@ -1136,11 +1036,177 @@ jobs:
           Package manager: APK
           OpenWrt source branch: openwrt-25.12
           Root filesystem partition target: 512 MB
-          Passwall version: 25.4.1
+          Passwall version: 26.12.1
           Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 26.12.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
+          Removed: DDNS-GO
+          Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
+          EOF
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -lah release
+
+      - name: 上传 Actions 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-x86_64-512MB
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 自动发布 GitHub Releases
+        if: ${{ (inputs.publish_release == true || github.event_name == 'push') && success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-25.12-r33416-${{ github.run_number }}
+          name: OpenWrt x86_64 512MB 25.12 r33416 #${{ github.run_number }}
+          body: |
+            ## OpenWrt x86_64 512MB 定制固件
+
+            - OpenWrt：25.12 r33416
+            - 软件包管理：APK（不是 24.10.3 的 opkg/IPK）
+            - 源码提交：${{ env.OPENWRT_COMMIT }}
+            - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE 源码提交：${{ env.WARP_MASQUE_COMMIT }}
+            - 根文件系统分区规划：512MB
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
+            - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
+            - 已移除：DDNS-GO
+            - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
+
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true "$MAKEFILE" || {
+            echo "::error::Passwall 版本不是已锁定的 26.12.1，停止编译。"
+            grep -E '^PKG_(NAME|VERSION|RELEASE):=' "$MAKEFILE" || true
+            exit 1
+          }
+          test "$(git -C package/passwall-luci rev-parse HEAD)" = "0799261a542e55bb4bbf6dac85803e22e344f7a2"
+          test "$(git -C package/passwall-packages rev-parse HEAD)" = "cd668cd468db68a6e5aad6d32f19ff7bd73a59e2"
+          echo "Passwall LuCI version: 26.12.1"
+          echo "Passwall LuCI commit: $(git -C package/passwall-luci rev-parse HEAD)"
+          echo "Passwall packages commit: $(git -C package/passwall-packages rev-parse HEAD)"
+
+      - name: 下载源码包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          make download -j8
+
+      - name: 编译固件和软件包
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            make clean
+          fi
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 核验全部预装插件的 x86_64 APK 构建结果
+        run: |
+          set -euxo pipefail
+          cd openwrt
+          grep -Fqx 'CONFIG_USE_APK=y' .config
+          grep -Fqx 'CONFIG_TARGET_x86_64=y' .config
+          MANIFEST="$(find bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          for pkg in $REQUIRED_PACKAGES; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终镜像缺少预装插件：$pkg"
+              exit 1
+            fi
+            apk_file="$(find bin/packages -type f -name "${pkg}-*.apk" -print -quit)"
+            if [ -z "$apk_file" ] || [ ! -s "$apk_file" ]; then
+              echo "::error::插件没有生成对应 APK 构建产物：$pkg"
+              find bin/packages -type f -name '*.apk' -print | sort | tail -n 100
+              exit 1
+            fi
+            echo "x86_64 APK verified: $pkg -> $apk_file"
+          done
+          for binary in dl/openrung-client.bin dl/lucky.bin package/warp-masque/files/usr/bin/usque; do
+            test -s "$binary"
+            readelf -h "$binary" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+            if readelf -l "$binary" | grep -q INTERP; then
+              echo "::error::发现非静态 x86_64 插件二进制：$binary"
+              exit 1
+            fi
+            echo "Static x86_64 plugin binary verified: $binary"
+          done
+          echo "All selected plugins compiled and packaged for OpenWrt 25.12 x86_64/APKv3"
+
+      - name: 整理固件与校验文件
+        run: |
+          set -euxo pipefail
+          mkdir -p release
+          find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
+            \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
+            -o -name '*.vdi' -o -name '*.vmdk' -o -name '*.qcow2' \
+            -o -name '*.manifest' \) \
+            -exec cp -v {} release/ \;
+          find openwrt/bin/packages -type f \
+            \( -name '*passwall*.apk' -o -name '*turboacc*.apk' \
+            -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
+            -o -name '*watchcat*.apk' -o -name '*warp-masque*.apk' \
+            -o -name '*mosdns*.apk' -o -name '*serverchan*.apk' \
+            -o -name '*wechatpush*.apk' -o -name '*openrung*.apk' \) \
+            -exec cp -v {} release/ \; || true
+          # 每个预装插件的 APK 都必须单独收集到 Release，避免只发布固件而漏包。
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+            find openwrt/bin/packages -type f -name "${pkg}-*.apk" -exec cp -v {} release/ \\;
+          done
+          test -n "$(find release -maxdepth 1 -type f -name '*.apk' -print -quit)" || {
+            echo "::error::未收集到 APK 软件包构建产物"
+            exit 1
+          }
+          test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+          test -n "$(find release -maxdepth 1 -type f -name '*rootfs*.tar.gz' -print -quit)" || {
+            echo "::error::LXC rootfs tar.gz artifact is missing"
+            exit 1
+          }
+
+          # 核验最终镜像的软件包清单，而不是只检查配置文件。
+          MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
+          test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+            if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::最终固件镜像未包含软件包：$pkg"
+              exit 1
+            fi
+            echo "最终固件已包含：$pkg"
+          done
+          grep -Eq '^luci-i18n-base-zh-cn[[:space:]]' "$MANIFEST" || { echo "::error::最终固件未包含 LuCI 简体中文翻译包"; exit 1; }
+          for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
+            if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
+              echo "::error::已要求移除的软件包仍进入固件：$pkg"
+              exit 1
+            fi
+          done
+          echo "最终 manifest 已确认不包含 AdGuardHome / AirPlay 2 及音频组件"
+          cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
+          cat > release/BUILD-INFO.txt <<EOF
+          OpenWrt version: $OPENWRT_VERSION
+          OpenWrt commit: $OPENWRT_COMMIT
+          OpenRung Release: $OPENRUNG_RELEASE_TAG
+          OpenRung package version: $OPENRUNG_VERSION
+          OpenRung packaging commit: $OPENRUNG_COMMIT
+          OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          Lucky source commit: $LUCKY_SOURCE_COMMIT
+          Go source build toolchain: $GO_BUILD_VERSION
+          Rust host toolchain: $RUST_VERSION
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Target: x86_64 / generic
+          Package manager: APK
+          OpenWrt source branch: openwrt-25.12
+          Root filesystem partition target: 512 MB
+          Passwall version: 26.12.1
+          Passwall LuCI commit: $PASSWALL_LUCI_COMMIT
+          Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
+          Turbo ACC commit: $TURBOACC_COMMIT
+          Included plugins: Passwall 26.12.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
           Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
