@@ -957,7 +957,7 @@ jobs:
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
           OpenWrt commit: $OPENWRT_COMMIT
-          OpenRung Release: $OPENRUNG_RELEASE_TAG
+          OpenRung build mode: source rebuild (no legacy IPK reuse)
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
