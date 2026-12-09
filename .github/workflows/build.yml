@@ -1029,27 +1029,31 @@ jobs:
           # DAE / DAED / LuCI 前端作为本地 package 注册，避免 feeds 安装器
           # 在条件依赖解析阶段漏掉两个后端包；源码、补丁和运行文件均完整保留。
           # 本地复制也保证 luci-app-daede Makefile 中 ../dae/files 与 ../daed/files 路径有效。
+          # OpenWrt 只递归扫描 package/<category>/<package>/Makefile；
+          # 直接放在 package/dae/Makefile 会被忽略，导致依赖仍显示 does not exist。
+          # 三个目录放在同一 category 下，也保持 luci-app-daede 的 ../dae、../daed 相对路径。
+          mkdir -p package/local
           for pkg in dae daed luci-app-daede; do
             test -s "feeds/small/$pkg/Makefile" || {
               echo "::error::small feed 中缺少 $pkg 源码 Makefile"
               exit 1
             }
-            rm -rf "package/$pkg"
-            cp -a "feeds/small/$pkg" "package/$pkg"
-            test -s "package/$pkg/Makefile"
+            rm -rf "package/local/$pkg"
+            cp -a "feeds/small/$pkg" "package/local/$pkg"
+            test -s "package/local/$pkg/Makefile"
           done
-          # 删除同一包的 feed 链接，确保扫描器只看到一份本地包定义。
+          # 删除同一包的 feed 链接，确保扫描器只看到一份包定义。
           rm -rf package/feeds/small/dae package/feeds/small/daed package/feeds/small/luci-app-daede
 
           # DAE/DAED 只使用内核集成 BTF；确认外置 BTF 依赖已从本地副本去除。
           for pair in "dae:DAE" "daed:DAED"; do
             pkg="${pair%%:*}"
             prefix="${pair##*:}"
-            if grep -Fq "+${prefix}_USE_VMLINUX_BTF:vmlinux-btf" "package/$pkg/Makefile"; then
+            if grep -Fq "+${prefix}_USE_VMLINUX_BTF:vmlinux-btf" "package/local/$pkg/Makefile"; then
               echo "::error::${pkg} 仍依赖外置 vmlinux-btf"
               exit 1
             fi
-            grep -Fq "config ${prefix}_USE_KERNEL_BTF" "package/$pkg/Makefile"
+            grep -Fq "config ${prefix}_USE_KERNEL_BTF" "package/local/$pkg/Makefile"
           done
           echo "DAE, DAED and LuCI frontend registered as local packages"
 
