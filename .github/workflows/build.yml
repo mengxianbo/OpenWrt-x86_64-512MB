@@ -943,6 +943,21 @@ jobs:
           done
           echo "AdGuardHome / AirPlay 2 exclusion verified in .config"
 
+          # 本固件不使用多 WAN / 多拨：彻底禁用 mwan3 及其 LuCI、syncdial 前端。
+          # 不删除 iptables-nft 兼容包本身，避免误伤其他插件；只移除 mwan3 规则生成器。
+          for pkg in mwan3 luci-app-mwan3 luci-app-syncdial luci-i18n-mwan3-zh-cn; do
+            sed -i "/^CONFIG_PACKAGE_${pkg}=y$/d" .config
+            echo "# CONFIG_PACKAGE_${pkg} is not set" >> .config
+          done
+          make defconfig
+          for pkg in mwan3 luci-app-mwan3 luci-app-syncdial luci-i18n-mwan3-zh-cn; do
+            if grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::mwan3 exclusion failed: ${pkg} was re-enabled"
+              exit 1
+            fi
+          done
+          echo "mwan3 / luci-app-mwan3 / luci-app-syncdial exclusion verified"
+
           cp .config ../config/build.config
 
       - name: 核验 Passwall 版本与源码提交
