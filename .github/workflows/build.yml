@@ -854,6 +854,7 @@ jobs:
           exit 0
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          sh -n package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           grep -Fq "firewall.allow_wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           grep -Fq "firewall.allow_wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           grep -Fq 'firewall.${wan_zone}.${field}=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
