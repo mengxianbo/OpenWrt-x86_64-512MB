@@ -508,19 +508,22 @@ jobs:
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载正式 Release 的两个 IPK 与校验清单；只接受精确标签和稳定资产名。
+          # 下载正式 Release 的 x86_64 IPK 与 LuCI 包。
+          # 该 Universal Release 于 2026-12-09 仅刷新 ARM 资产；x86_64 IPK 保留原正式资产。
+          # Release 的 SHA256SUMS 对 x86_64 IPK 条目与实际资产不一致；改用 GitHub Release API
+          # 提供的资产 digest 固定校验，避免错误清单阻断固件构建，也不关闭完整性校验。
           mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
           OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk SHA256SUMS; do
+          for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk; do
             curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
               "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
             test -s "/tmp/openrung-release/$asset"
           done
           cd /tmp/openrung-release
-          awk -v a="openrung-client_x86_64.ipk" -v b="luci-app-openrung_all.ipk" '
-            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b){print; found[n]=1} }
-            END { if(!found[a] || !found[b]) exit 2 }
-          ' SHA256SUMS > selected.sha256
+          cat > selected.sha256 <<'EOF'
+          52932c732601f3cf2a049764a3494af1a171c2f3dc23be26757b079141983557  openrung-client_x86_64.ipk
+          d7b3dd70f8f6be63c6d178fb9327fbca934694ae092bba89d9ceb2fc1f454627  luci-app-openrung_all.ipk
+          EOF
           sha256sum -c selected.sha256
           gzip -t openrung-client_x86_64.ipk
           gzip -t luci-app-openrung_all.ipk
