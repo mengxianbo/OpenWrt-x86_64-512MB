@@ -1075,7 +1075,7 @@ jobs:
           p = Path("tmp/.config-package.in")
           lines = p.read_text().splitlines()
           for i, line in enumerate(lines):
-              if "\\\\" in line or (i and "depends on" in line and lines[i-1].rstrip().endswith("\\\\")):
+              if "\\" in line or (i and "depends on" in line and lines[i-1].rstrip().endswith("\\")):
                   lo, hi = max(0, i-4), min(len(lines), i+5)
                   print(f"\n--- Kconfig suspicious lines {lo+1}-{hi} ---")
                   for n in range(lo, hi):
