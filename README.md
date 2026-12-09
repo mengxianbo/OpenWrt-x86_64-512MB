@@ -23,11 +23,11 @@
 |---|---|
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
-| OpenRung | Universal 1.2.6 正式版；固定 SOCKS5 `127.0.0.1:44025`，客户端与 LuCI 包经 SHA256 校验后集成；SO_MARK 为 `0x4f52`，保留 PassWall 隔离逻辑 |
+| OpenRung | Universal 1.2.6 最新刷新正式资产（2026-12-09 IPv6 parity 构建，源码提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`）；固定 SOCKS5 `127.0.0.1:44025`，客户端与 LuCI 包经 SHA256 校验后集成；SO_MARK 为 `0x4f52`，保留 PassWall 隔离逻辑 |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
-| WARP-MASQUE | 正式版 2.3.2；仅提供 SOCKS5 `127.0.0.1:32500`，IPv4/IPv6 SO_MARK 与 PassWall 隔离，不创建 TUN、不接管默认路由 |
+| WARP-MASQUE | 正式版 2.3.3；仅提供 SOCKS5 `127.0.0.1:32500`，IPv4/IPv6 SO_MARK 与 PassWall 隔离，不创建 TUN、不接管默认路由 |
 | MosDNS | DNS 分流与解析 |
 | WeChatPush | 微信推送 |
 
@@ -56,9 +56,9 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.2 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.2`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。AirPlay2 依赖 Shairport Sync OpenSSL 变体及 ALSA。OpenRung 固定使用 [Universal 1.2.6 正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 Release 的 `SHA256SUMS` 校验后提取文件纳入固件；不会跟随 upstream/main 自动漂移。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.3 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.3`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 1.2.6 最新刷新正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：2026-12-09 IPv6 parity 构建资产，对应打包/源码提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`。构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 Release 的 `SHA256SUMS` 校验后提取文件纳入固件；不会误用旧的 `1.2.6+515` 专版 IPK。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
 
-也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
+也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。 独立 OpenRung IPK 工作流的自动推送构建也仅限 main；其他分支只可手动触发，不会因暂存修改自动编译。
 
 ## Nginx / LuCI 跨网段访问白名单
 
@@ -70,16 +70,20 @@ allow ::/0;
 deny all;
 ```
 
-LuCI 的每个 Nginx location 均显式 include 该文件，使 IPv4、IPv6 任意来源地址均可访问 LuCI，避免不同网段访问触发 403 Forbidden。该配置不代表防火墙自动开放 WAN 入站；网络层端口放行仍由现有防火墙规则决定。
+LuCI 的每个 Nginx location 均显式 include 该文件，使 IPv4、IPv6 任意来源地址均可访问 LuCI，避免不同网段访问触发 403 Forbidden。首次启动还会设置 WAN zone 的 input/output/forward 默认策略为 ACCEPT，并显式添加 `wan -> lan` 全协议、全端口转发；LAN zone 保持放行，现有 WAN NAT 配置不被删除。这样上游主路由 LAN 的客户端即使与 OpenWrt 自身 LAN 使用不同网段，也可通过 OpenWrt WAN 地址访问 LuCI 和被转发的内网服务。此为明确的全放行策略，不应将 WAN 管理口直接暴露到不可信公网；公网部署应在上游边界防火墙限制来源。
+
+## Passwall 出口 IP 桌面状态栏
+
+Argon 全局页脚固定显示 Passwall 当前代理的真实出口公网 IP、国旗和中文国家/地区；优先查询 IPv4，IPv4 不可用时回退 IPv6。状态栏固定在页面底部，LuCI 各页面均显示，并通过 LuCI XHR 每 10 秒自动刷新，不需要停留在 Passwall 页面。
 
 ## 固件内置版本
 
 - OpenWrt：24.10.8 x86_64
 - OpenRung：Universal 1.2.6（SOCKS5 `127.0.0.1:44025`）
-- WARP-MASQUE：2.3.2（SOCKS5 `127.0.0.1:32500`，无 HTTP CONNECT）
+- WARP-MASQUE：2.3.3（SOCKS5 `127.0.0.1:32500`，无 HTTP CONNECT）
 - Nginx：LuCI location 显式 include `restrict_locally`，允许所有 IPv4 / IPv6 来源地址
 
-WARP-MASQUE 官方独立安装包与校验文件见 [v2.3.2 Release](https://github.com/mengxianbo/WARP-MASQUE/releases/tag/v2.3.2)。OpenRung 官方通用版安装包与校验文件见 [Universal 1.2.6 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)。
+WARP-MASQUE 官方独立安装包与校验文件见 [v2.3.3 Release](https://github.com/mengxianbo/WARP-MASQUE/releases/tag/v2.3.3)。OpenRung 官方通用版安装包与校验文件见 [Universal 1.2.6 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)。
 
 ## 512MB 空间说明
 
