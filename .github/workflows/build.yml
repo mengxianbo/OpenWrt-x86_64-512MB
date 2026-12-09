@@ -652,6 +652,182 @@ jobs:
           test "$(find "$STATUS_DIR" -maxdepth 1 -type f -name '*.js' -printf '%f\n' | sort | head -n 1)" = "00_project_info.js"
           echo "LuCI 状态概览 GitHub profile/project links integrated at TOP"
 
+      - name: 补齐 OpenWrt 25.12.6 缺失依赖并修复 Kconfig
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          # 3proxy：使用 ImmortalWrt OpenWrt 25.12 分支中已适配的完整包定义、配置和补丁。
+          IMMORTAL_PACKAGES_COMMIT="3f37537ae8f410bd300852330a0e540d71c70a95"
+          git init /tmp/immortalwrt-packages
+          git -C /tmp/immortalwrt-packages remote add origin https://github.com/immortalwrt/packages.git
+          git -C /tmp/immortalwrt-packages fetch --depth 1 origin "$IMMORTAL_PACKAGES_COMMIT"
+          git -C /tmp/immortalwrt-packages checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/immortalwrt-packages rev-parse HEAD)" = "$IMMORTAL_PACKAGES_COMMIT"
+          mkdir -p package/3proxy
+          cp -a /tmp/immortalwrt-packages/net/3proxy/. package/3proxy/
+          test -s package/3proxy/Makefile
+          test -s package/3proxy/files/3proxy.init
+
+          # kcptun-client：从原维护者 OpenWrt 包源码构建，不下载旧架构 IPK。
+          KCPTUN_COMMIT="a5983bf25dbe745c28c03902ab2ccb135f56042c"
+          git init /tmp/openwrt-kcptun
+          git -C /tmp/openwrt-kcptun remote add origin https://github.com/kuoruan/openwrt-kcptun.git
+          git -C /tmp/openwrt-kcptun fetch --depth 1 origin "$KCPTUN_COMMIT"
+          git -C /tmp/openwrt-kcptun checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/openwrt-kcptun rev-parse HEAD)" = "$KCPTUN_COMMIT"
+          mkdir -p package/kcptun
+          install -m 0644 /tmp/openwrt-kcptun/Makefile package/kcptun/Makefile
+          test -s package/kcptun/Makefile
+          grep -Fq 'BuildPackage,kcptun-client' package/kcptun/Makefile
+
+          # Boost.System 自 Boost 1.69 起为 header-only；25.12 的 Boost 拆包不再单独发布 boost-system。
+          # 用兼容元包满足旧版 Trojan 依赖名，实际头文件仍由 boost 提供。
+          mkdir -p package/boost-system-compat
+          cat > package/boost-system-compat/Makefile <<'EOF'
+          include $(TOPDIR)/rules.mk
+          PKG_NAME:=boost-system-compat
+          PKG_VERSION:=1
+          PKG_RELEASE:=1
+          PKGARCH:=all
+          include $(INCLUDE_DIR)/package.mk
+          define Package/boost-system
+            SECTION:=libs
+            CATEGORY:=Libraries
+            TITLE:=Boost.System header-only compatibility package
+            DEPENDS:=+boost
+          endef
+          define Package/boost-system/install
+            true
+          endef
+          $(eval $(call BuildPackage,boost-system))
+          EOF
+
+          # Passwall 的 v2ray-geodata / Xray 源码位于独立源码目录，显式映射到 OpenWrt 顶层 package 扫描路径。
+          test -s package/passwall-packages/v2ray-geodata/Makefile
+          test -s package/passwall-packages/xray-core/Makefile
+          rm -rf package/v2ray-geodata package/xray-core
+          cp -a package/passwall-packages/v2ray-geodata package/v2ray-geodata
+          cp -a package/passwall-packages/xray-core package/xray-core
+          grep -Fq '$(eval $(call BuildPackage,v2ray-geoip))' package/v2ray-geodata/Makefile
+          grep -Fq '$(eval $(call BuildPackage,v2ray-geosite))' package/v2ray-geodata/Makefile
+          grep -Fq '$(eval $(call BuildPackage,xray-core))' package/xray-core/Makefile
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          # Prosody 13.0.6 使用 OpenWrt 25.12 默认 Lua ABI；包名不带 5.4 后缀。
+          prosody = Path("feeds/packages/net/prosody/Makefile")
+          if not prosody.is_file():
+              raise SystemExit("Prosody Makefile missing")
+          text = prosody.read_text()
+          for old, new in (
+              ("luafilesystem5.4", "luafilesystem"),
+              ("luaexpat5.4", "luaexpat"),
+              ("luasec5.4", "luasec"),
+              ("luasocket5.4", "luasocket"),
+          ):
+              if old not in text:
+                  raise SystemExit(f"Prosody dependency anchor missing: {old}")
+              text = text.replace(old, new)
+          prosody.write_text(text)
+
+          # DAE / DAED 使用内核集成 BTF，不再依赖目标源码树不存在的 vmlinux-btf 包。
+          for name, prefix in (("dae", "DAE"), ("daed", "DAED")):
+              path = Path(f"feeds/small/{name}/Makefile")
+              if not path.is_file():
+                  raise SystemExit(f"{name} Makefile missing")
+              text = path.read_text()
+              text, count = re.subn(
+                  rf"^[ \t]*\+{prefix}_USE_VMLINUX_BTF:vmlinux-btf[ \t]*\\?\n",
+                  "",
+                  text,
+                  flags=re.M,
+              )
+              if count != 1:
+                  raise SystemExit(f"{name}: cannot uniquely remove vmlinux-btf package dependency")
+              # 禁用已不存在的外置 BTF 选项，保留并使用内核自身的 BTF。
+              anchor = f"config {prefix}_USE_VMLINUX_BTF\n"
+              if anchor not in text:
+                  raise SystemExit(f"{name}: external BTF Kconfig anchor missing")
+              text = text.replace(anchor, anchor + "\t\tdepends on BROKEN\n", 1)
+              path.write_text(text)
+
+          # SSR Plus：使用 simple-obfs 提供的客户端能力；移除会制造包自身 Kconfig 递归的冗余条件。
+          ssr = Path("feeds/small/luci-app-ssr-plus/Makefile")
+          if not ssr.is_file():
+              raise SystemExit("SSR Plus Makefile missing")
+          text = ssr.read_text()
+          if "simple-obfs-client" not in text:
+              raise SystemExit("SSR Plus simple-obfs dependency anchor missing")
+          text = text.replace("simple-obfs-client", "simple-obfs")
+          text = text.replace(" if PACKAGE_$(PKG_NAME)", "")
+          ssr.write_text(text)
+
+          # TurboACC：保留 25.12 可用的 nft/iptables flow offloading 与 BBR。
+          # SFE / FullCone 模块在当前 x86_64 25.12 源码树中不存在，隐藏这些未实现选项，
+          # 不让 UI 宣称可启用一个实际没有内核模块的加速后端。
+          turbo = Path("package/turboacc/luci-app-turboacc/Makefile")
+          if not turbo.is_file():
+              raise SystemExit("TurboACC Makefile missing")
+          text = turbo.read_text()
+          for dep in (
+              "+PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER:kmod-fast-classifier",
+              "+PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM:kmod-shortcut-fe-cm",
+              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall:iptables-mod-fullconenat",
+              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall4:kmod-nft-fullcone",
+          ):
+              if dep not in text:
+                  raise SystemExit(f"TurboACC dependency anchor missing: {dep}")
+              text = text.replace(dep + " \\\n", "")
+              text = text.replace(dep + "\n", "")
+          for symbol in (
+              "PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER",
+              "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
+              "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
+          ):
+              pattern = rf"(?m)^(    config {re.escape(symbol)}\n)"
+              text, count = re.subn(pattern, r"\1    depends on BROKEN\n", text, count=1)
+              if count != 1:
+                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}")
+          text = re.sub(
+              r"(?m)^(    config PACKAGE_TURBOACC_INCLUDE_FULLCONE\n(?:.*\n){0,3}?\s*)default y$",
+              r"\1default n",
+              text,
+              count=1,
+          )
+          turbo.write_text(text)
+
+          # LuCI WeeChat 只需要 headless daemon；明确选择 minimal 变体，避免 full/minimal 虚拟包循环依赖。
+          weechat = Path("feeds/luci/applications/luci-app-weechat/Makefile")
+          if not weechat.is_file():
+              raise SystemExit("luci-app-weechat Makefile missing")
+          text = weechat.read_text()
+          if "+weechat" not in text:
+              raise SystemExit("luci-app-weechat dependency anchor missing")
+          weechat.write_text(text.replace("+weechat", "+weechat-minimal", 1))
+
+          # 逐项确认依赖声明已指向真实包名。
+          checks = (
+              (prosody.read_text(), "+luafilesystem +luaexpat +luasec +luasocket"),
+              (Path("feeds/small/dae/Makefile").read_text(), "DAE_USE_KERNEL_BTF"),
+              (Path("feeds/small/daed/Makefile").read_text(), "DAED_USE_KERNEL_BTF"),
+              (ssr.read_text(), ":simple-obfs"),
+              (turbo.read_text(), "kmod-nft-offload"),
+              (turbo.read_text(), "kmod-tcp-bbr"),
+              (weechat.read_text(), "+weechat-minimal"),
+          )
+          for content, needle in checks:
+              if needle not in content:
+                  raise SystemExit(f"dependency repair verification failed: {needle}")
+          print("OpenWrt 25.12.6 dependency source repairs verified")
+          PY
+
+          echo "Added 3proxy, kcptun-client, boost-system compatibility, v2ray geodata and Xray packages"
+          echo "Disabled only unsupported TurboACC SFE/FullCone choices; flow offloading and BBR remain enabled"
+
       - name: 生成 x86_64 配置
         run: |
           set -euxo pipefail
