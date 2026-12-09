@@ -989,7 +989,62 @@ jobs:
           CONFIG_TARGET_ROOTFS_PARTSIZE=512
           CONFIG_TARGET_KERNEL_PARTSIZE=32
           EOF
+          # 在生成最终配置前启用内核集成 BTF，并生成完整包元数据。
+          cat >> .config <<'EOF'
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          EOF
+          make prepare-tmpinfo 2>&1 | tee /tmp/openwrt-prepare-tmpinfo.log
+
+          # 修复第三方包生成的 Kconfig 自依赖：这类 depends on PACKAGE_<自身>
+          # 会让包永远不可选，并触发 Kconfig recursive dependency。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("tmp/.config-package.in")
+          if not path.is_file():
+              raise SystemExit("tmp/.config-package.in was not generated")
+          lines = path.read_text().splitlines()
+          output = []
+          current = None
+          removed = []
+          for line in lines:
+              stripped = line.strip()
+              if stripped.startswith("config "):
+                  current = stripped.split(None, 1)[1]
+              if current and stripped == f"depends on {current}":
+                  removed.append(current)
+                  continue
+              output.append(line)
+          path.write_text("\n".join(output) + "\n")
+          print("Removed tautological package Kconfig dependencies:", sorted(set(removed)))
+          # The previous failure explicitly reported these package symbols.
+          for symbol in ("PACKAGE_luci-app-fchomo", "PACKAGE_luci-app-ssr-plus"):
+              if symbol not in removed and f"config {symbol}" in path.read_text():
+                  print(f"No direct self-dependency remained for {symbol}")
+          PY
+
+          # 缺包警告必须清零；不能让 defconfig 静默丢弃依赖。
+          if grep -E "WARNING: Makefile .* dependency on .* does not exist|WARNING: No feed for package" /tmp/openwrt-prepare-tmpinfo.log; then
+            echo "::error::OpenWrt 25.12.6 仍有未解析的软件包依赖"
+            exit 1
+          fi
+          grep -Fq 'config PACKAGE_openrung-client' tmp/.config-package.in || {
+            echo "::error::OpenRung package Makefile was not registered in OpenWrt Kconfig"
+            find package/openrung-client -maxdepth 2 -type f -print
+            grep -n -i 'openrung' tmp/.config-package.in || true
+            exit 1
+          }
+          grep -Fq 'config PACKAGE_luci-app-openrung' tmp/.config-package.in || {
+            echo "::error::OpenRung LuCI package Makefile was not registered in OpenWrt Kconfig"
+            exit 1
+          }
+
           make defconfig
+          grep -Fqx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
+            echo "::error::Kernel integrated BTF was not retained by defconfig"
+            exit 1
+          }
 
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
