@@ -581,13 +581,13 @@ jobs:
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
-          # 集成 WARP-MASQUE v2.3.3 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
-          WARP_MASQUE_TAG="v2.3.3"
+          # 集成 WARP-MASQUE v2.3.4 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
+          WARP_MASQUE_TAG="v2.3.4"
           git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
           WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
           git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
 
-          # 使用 v2.3.3 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
+          # 使用 v2.3.4 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
           # 并在隧道运行期间验证 IPv4/IPv6 WAN 路由；先运行标记套接字测试再构建正式二进制。
           python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
           (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
