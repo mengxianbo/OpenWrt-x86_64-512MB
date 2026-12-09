@@ -708,8 +708,8 @@ jobs:
           test -s package/passwall-packages/v2ray-geodata/Makefile
           test -s package/passwall-packages/xray-core/Makefile
           rm -rf package/v2ray-geodata package/xray-core
-          cp -a package/passwall-packages/v2ray-geodata package/v2ray-geodata
-          cp -a package/passwall-packages/xray-core package/xray-core
+          mv package/passwall-packages/v2ray-geodata package/v2ray-geodata
+          mv package/passwall-packages/xray-core package/xray-core
           grep -Fq '$(eval $(call BuildPackage,v2ray-geoip))' package/v2ray-geodata/Makefile
           grep -Fq '$(eval $(call BuildPackage,v2ray-geosite))' package/v2ray-geodata/Makefile
           grep -Fq '$(eval $(call BuildPackage,xray-core))' package/xray-core/Makefile
@@ -766,40 +766,6 @@ jobs:
           text = text.replace(" if PACKAGE_$(PKG_NAME)", "")
           ssr.write_text(text)
 
-          # TurboACC：保留 25.12 可用的 nft/iptables flow offloading 与 BBR。
-          # SFE / FullCone 模块在当前 x86_64 25.12 源码树中不存在，隐藏这些未实现选项，
-          # 不让 UI 宣称可启用一个实际没有内核模块的加速后端。
-          turbo = Path("package/turboacc/luci-app-turboacc/Makefile")
-          if not turbo.is_file():
-              raise SystemExit("TurboACC Makefile missing")
-          text = turbo.read_text()
-          for dep in (
-              "+PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER:kmod-fast-classifier",
-              "+PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM:kmod-shortcut-fe-cm",
-              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall:iptables-mod-fullconenat",
-              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall4:kmod-nft-fullcone",
-          ):
-              if dep not in text:
-                  raise SystemExit(f"TurboACC dependency anchor missing: {dep}")
-              text = text.replace(dep + " \\\n", "")
-              text = text.replace(dep + "\n", "")
-          for symbol in (
-              "PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER",
-              "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
-              "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
-          ):
-              pattern = rf"(?m)^(    config {re.escape(symbol)}\n)"
-              text, count = re.subn(pattern, r"\1    depends on BROKEN\n", text, count=1)
-              if count != 1:
-                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}")
-          text = re.sub(
-              r"(?m)^(    config PACKAGE_TURBOACC_INCLUDE_FULLCONE\n(?:.*\n){0,3}?\s*)default y$",
-              r"\1default n",
-              text,
-              count=1,
-          )
-          turbo.write_text(text)
-
           # LuCI WeeChat 只需要 headless daemon；明确选择 minimal 变体，避免 full/minimal 虚拟包循环依赖。
           weechat = Path("feeds/luci/applications/luci-app-weechat/Makefile")
           if not weechat.is_file():
@@ -815,8 +781,6 @@ jobs:
               (Path("feeds/small/dae/Makefile").read_text(), "DAE_USE_KERNEL_BTF"),
               (Path("feeds/small/daed/Makefile").read_text(), "DAED_USE_KERNEL_BTF"),
               (ssr.read_text(), ":simple-obfs"),
-              (turbo.read_text(), "kmod-nft-offload"),
-              (turbo.read_text(), "kmod-tcp-bbr"),
               (weechat.read_text(), "+weechat-minimal"),
           )
           for content, needle in checks:
@@ -891,6 +855,54 @@ jobs:
           test -s "$TURBOACC_DIR/root/etc/init.d/turboacc"
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
+
+          # TurboACC：保留 25.12 可用的 nft/iptables flow offloading 与 BBR。
+          # SFE / FullCone 模块在当前 x86_64 25.12 源码树中不存在，隐藏这些未实现选项。
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path("package/turboacc/luci-app-turboacc/Makefile")
+          text = path.read_text()
+          for dep in (
+              "+PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER:kmod-fast-classifier",
+              "+PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM:kmod-shortcut-fe-cm",
+              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall:iptables-mod-fullconenat",
+              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall4:kmod-nft-fullcone",
+          ):
+              if dep not in text:
+                  raise SystemExit(f"TurboACC dependency anchor missing: {dep}")
+              text = text.replace(dep + " \\\n", "")
+              text = text.replace(dep + "\n", "")
+          for symbol in (
+              "PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER",
+              "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
+              "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
+          ):
+              pattern = rf"(?m)^(    config {re.escape(symbol)}\n)"
+              text, count = re.subn(pattern, r"\1    depends on BROKEN\n", text, count=1)
+              if count != 1:
+                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}")
+          text, count = re.subn(
+              r"(?m)^(    config PACKAGE_TURBOACC_INCLUDE_FULLCONE\n(?:.*\n){0,3}?\s*)default y$",
+              r"\1default n",
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("TurboACC FULLCONE default was not changed to n")
+          text = text.replace(
+              "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr \\\n",
+              "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr\n",
+          )
+          path.write_text(text)
+          for bad in ("kmod-fast-classifier", "kmod-shortcut-fe-cm", "iptables-mod-fullconenat", "kmod-nft-fullcone"):
+              if bad in path.read_text():
+                  raise SystemExit(f"Unsupported TurboACC dependency remains: {bad}")
+          for good in ("kmod-nft-offload", "kmod-tcp-bbr"):
+              if good not in path.read_text():
+                  raise SystemExit(f"TurboACC supported dependency missing: {good}")
+          print("TurboACC verified: flow offloading + BBR enabled; unsupported SFE/FullCone controls hidden")
+          PY
 
           # LuCI HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # Nginx LuCI locations 明确允许全部 IPv4 / IPv6 来源；不改动防火墙规则或 uhttpd。
