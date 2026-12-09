@@ -739,27 +739,6 @@ jobs:
               text = text.replace(old, new)
           prosody.write_text(text)
 
-          # DAE / DAED 使用内核集成 BTF，不再依赖目标源码树不存在的 vmlinux-btf 包。
-          for name, prefix in (("dae", "DAE"), ("daed", "DAED")):
-              path = Path(f"feeds/small/{name}/Makefile")
-              if not path.is_file():
-                  raise SystemExit(f"{name} Makefile missing")
-              text = path.read_text()
-              text, count = re.subn(
-                  rf"^[ \t]*\+{prefix}_USE_VMLINUX_BTF:vmlinux-btf[ \t]*\\?\n",
-                  "",
-                  text,
-                  flags=re.M,
-              )
-              if count != 1:
-                  raise SystemExit(f"{name}: cannot uniquely remove vmlinux-btf package dependency")
-              # 禁用已不存在的外置 BTF 选项，保留并使用内核自身的 BTF。
-              anchor = f"config {prefix}_USE_VMLINUX_BTF\n"
-              if anchor not in text:
-                  raise SystemExit(f"{name}: external BTF Kconfig anchor missing")
-              text = text.replace(anchor, anchor + "\t\tdepends on BROKEN\n", 1)
-              path.write_text(text)
-
           # SSR Plus：使用 simple-obfs 提供的客户端能力；移除会制造包自身 Kconfig 递归的冗余条件。
           ssr = Path("feeds/small/luci-app-ssr-plus/Makefile")
           if not ssr.is_file():
@@ -783,8 +762,6 @@ jobs:
           # 逐项确认依赖声明已指向真实包名。
           checks = (
               (prosody.read_text(), "+luafilesystem +luaexpat +luasec +luasocket"),
-              (Path("feeds/small/dae/Makefile").read_text(), "DAE_USE_KERNEL_BTF"),
-              (Path("feeds/small/daed/Makefile").read_text(), "DAED_USE_KERNEL_BTF"),
               (ssr.read_text(), ":simple-obfs"),
               (weechat.read_text(), "+weechat-minimal"),
           )
@@ -1020,13 +997,7 @@ jobs:
           CONFIG_TARGET_ROOTFS_PARTSIZE=512
           CONFIG_TARGET_KERNEL_PARTSIZE=32
           EOF
-          # 在生成最终配置前启用内核集成 BTF，并生成完整包元数据。
-          cat >> .config <<'EOF'
-          CONFIG_KERNEL_DEBUG_INFO=y
-          CONFIG_KERNEL_DEBUG_INFO_BTF=y
-          EOF
-
-          # DAE / DAED / LuCI 前端作为本地 package 注册，避免 feeds 安装器
+          # 使用 OpenWrt 25.12.6 自身的内核默认配置。\n\n          # DAE / DAED / LuCI 前端作为本地 package 注册，避免 feeds 安装器
           # 在条件依赖解析阶段漏掉两个后端包；源码、补丁和运行文件均完整保留。
           # 本地复制也保证 luci-app-daede Makefile 中 ../dae/files 与 ../daed/files 路径有效。
           # OpenWrt 只递归扫描 package/<category>/<package>/Makefile；
@@ -1096,11 +1067,6 @@ jobs:
             echo "::error::Kconfig still reports missing dependencies or recursive package dependencies"
             exit 1
           fi
-          grep -Fqx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
-            echo "::error::Kernel integrated BTF was not retained by defconfig"
-            exit 1
-          }
-
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
