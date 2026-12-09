@@ -1032,31 +1032,18 @@ jobs:
           # OpenWrt 只递归扫描 package/<category>/<package>/Makefile；
           # 直接放在 package/dae/Makefile 会被忽略，导致依赖仍显示 does not exist。
           # 三个目录放在同一 category 下，也保持 luci-app-daede 的 ../dae、../daed 相对路径。
-          # DAE/DAED 必须保留 feeds install -a 创建的 package/feeds/small 链接。
-          # OpenWrt 的 feed 元数据扫描通过这些链接发现包；复制到 package/local
-          # 再删除 feed 链接会导致包 Makefile 完全不进入 metadata.pl。
+          # DAE / DAED / luci-app-daede 不属于 OpenWrt 25.12.6 官方源码包集合，
+          # 且 small feed 当前 Makefile 无法被 25.12.6 正确解析为可用包。
+          # 固件配置并未要求这三个包；不引入第三方替代版本，避免破坏官方依赖解析。
+          ./scripts/feeds uninstall dae daed luci-app-daede || true
+          rm -rf package/feeds/small/dae package/feeds/small/daed package/feeds/small/luci-app-daede
           for pkg in dae daed luci-app-daede; do
-            test -s "feeds/small/$pkg/Makefile" || {
-              echo "::error::small feed 中缺少 $pkg 源码 Makefile"
-              exit 1
-            }
-            test -e "package/feeds/small/$pkg/Makefile" || {
-              echo "::error::package/feeds/small/$pkg 未由 feeds install 注册"
-              exit 1
-            }
-          done
-
-          # DAE/DAED 只使用内核集成 BTF；确认 feed 源码已去除外置 BTF 依赖。
-          for pair in "dae:DAE" "daed:DAED"; do
-            pkg="${pair%%:*}"
-            prefix="${pair##*:}"
-            if grep -Fq "+${prefix}_USE_VMLINUX_BTF:vmlinux-btf" "feeds/small/$pkg/Makefile"; then
-              echo "::error::${pkg} 仍依赖外置 vmlinux-btf"
+            if [ -e "package/feeds/small/$pkg" ]; then
+              echo "::error::未能排除与 OpenWrt 25.12.6 不兼容的第三方包 $pkg"
               exit 1
             fi
-            grep -Fq "config ${prefix}_USE_KERNEL_BTF" "feeds/small/$pkg/Makefile"
           done
-          echo "DAE, DAED and LuCI frontend registered through the small feed"
+          echo "Excluded non-native DAE/DAED packages; using OpenWrt 25.12.6 package set"
 
           make prepare-tmpinfo 2>&1 | tee /tmp/openwrt-prepare-tmpinfo.log
 
