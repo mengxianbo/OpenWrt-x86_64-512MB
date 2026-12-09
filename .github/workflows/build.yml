@@ -575,6 +575,13 @@ jobs:
             exit 1
           fi
 
+          # 上面的 Go 构建在 /tmp/openrung-upstream 内执行；必须返回 OpenWrt 源码根目录，
+          # 否则 package/ 会被错误创建在上游 Go 仓库中，导致 prepare-tmpinfo 找不到 OpenRung。
+          cd "$GITHUB_WORKSPACE/openwrt"
+          test -f Makefile
+          test -d package
+          pwd
+
           # 将原仓库的生产打包文件与 LuCI 页面原样集成；只替换客户端二进制为本次源码构建产物。
           install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
           install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
