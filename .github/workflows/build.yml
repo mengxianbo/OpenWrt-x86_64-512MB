@@ -35,8 +35,6 @@ concurrency:
 jobs:
   build:
     name: 编译 x86_64 固件
-    # 本次仅更新 WARP-MASQUE 版本；跳过这一条推送触发的固件任务，手动 Run workflow 仍可正常构建。
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.head_commit.message != 'Pause automatic firmware build for WARP-MASQUE 2.3.4 update' }}
     # 切换到 GitHub-hosted Ubuntu 22.04 Runner，绕开当前 24.04 Runner 分配失败
     runs-on: ubuntu-22.04
     timeout-minutes: 360
