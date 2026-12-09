@@ -1052,7 +1052,11 @@ jobs:
             exit 1
           }
 
-          make defconfig
+          make defconfig 2>&1 | tee /tmp/openwrt-defconfig.log
+          if grep -E "WARNING: Makefile .* dependency on .* does not exist|WARNING: No feed for package|recursive dependency detected" /tmp/openwrt-defconfig.log; then
+            echo "::error::Kconfig still reports missing dependencies or recursive package dependencies"
+            exit 1
+          fi
           grep -Fqx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
             echo "::error::Kernel integrated BTF was not retained by defconfig"
             exit 1
