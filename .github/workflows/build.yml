@@ -1069,6 +1069,18 @@ jobs:
             exit 1
           }
 
+          # 若 Kconfig 解析失败，打印出错行及其所属 package symbol，便于精确定位 Makefile。
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tmp/.config-package.in")
+          lines = p.read_text().splitlines()
+          for i, line in enumerate(lines):
+              if "\\\\" in line or (i and "depends on" in line and lines[i-1].rstrip().endswith("\\\\")):
+                  lo, hi = max(0, i-4), min(len(lines), i+5)
+                  print(f"\n--- Kconfig suspicious lines {lo+1}-{hi} ---")
+                  for n in range(lo, hi):
+                      print(f"{n+1}: {lines[n]}")
+          PY
           make defconfig 2>&1 | tee /tmp/openwrt-defconfig.log
           if grep -E "WARNING: Makefile .* dependency on .* does not exist|WARNING: No feed for package|recursive dependency detected" /tmp/openwrt-defconfig.log; then
             echo "::error::Kconfig still reports missing dependencies or recursive package dependencies"
