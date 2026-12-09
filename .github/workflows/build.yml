@@ -559,6 +559,12 @@ jobs:
           # 客户端二进制与 LuCI 页面直接取自已发布并通过 SHA256 校验的正式 IPK。
           mkdir -p package/openrung-client/files
           install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-client.bin package/openrung-client/files/openrung-client.bin
+          # OpenRung package Makefile reads the prebuilt client from $(DL_DIR), not only package/files.
+          # Stage the same SHA256-verified Release binary at OpenWrt's default TOPDIR/dl path.
+          mkdir -p dl
+          install -m 0755 package/openrung-client/files/openrung-client.bin dl/openrung-client.bin
+          test -s dl/openrung-client.bin
+          cmp -s package/openrung-client/files/openrung-client.bin dl/openrung-client.bin
           install -m 0755 /tmp/openrung-client-root/usr/bin/openrung-client package/openrung-client/files/openrung-client-wrapper
           install -m 0644 /tmp/openrung-client-root/etc/config/openrung package/openrung-client/files/openrung.config
           install -m 0755 /tmp/openrung-client-root/etc/init.d/openrung package/openrung-client/files/openrung.init
