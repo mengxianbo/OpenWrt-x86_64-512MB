@@ -23,7 +23,7 @@
 |---|---|
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
-| OpenRung | Universal 1.2.6 最新刷新正式资产（2026-12-09 IPv6 parity 构建，源码提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`）；固定 SOCKS5 `127.0.0.1:44025`，客户端与 LuCI 包经 SHA256 校验后集成；SO_MARK 为 `0x4f52`，保留 PassWall 隔离逻辑 |
+| OpenRung | Universal 1.2.6 正式版（2026-12-09 刷新的是 ARM 资产；x86_64 使用该正式版原有 IPK，打包仓库提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`）；固定 SOCKS5 `127.0.0.1:44025`，客户端与 LuCI 包按 GitHub Release API 资产 SHA256 digest 固定校验后集成；SO_MARK 为 `0x4f52`，保留 PassWall 隔离逻辑 |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
@@ -56,7 +56,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.3 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.3`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 1.2.6 最新刷新正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：2026-12-09 IPv6 parity 构建资产，对应打包/源码提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`。构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 Release 的 `SHA256SUMS` 校验后提取文件纳入固件；不会误用旧的 `1.2.6+515` 专版 IPK。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.3 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.3`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 1.2.6 正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：2026-12-09 更新主要刷新 ARM 资产，x86_64 继续使用该 Universal 正式版已有 IPK；对应打包仓库提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`。构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 GitHub Release API 提供的资产 SHA256 digest 固定校验后提取文件纳入固件（不依赖该 Release 中存在错误条目的 `SHA256SUMS`）；不会误用旧的 `1.2.6+515` 专版 IPK。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。 独立 OpenRung IPK 工作流的自动推送构建也仅限 main；其他分支只可手动触发，不会因暂存修改自动编译。
 
