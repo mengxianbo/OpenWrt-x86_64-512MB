@@ -6,7 +6,7 @@ on:
       openwrt_version:
         description: OpenWrt 源码版本
         required: true
-        default: v25.12.6
+        default: v24.10.8
       clean_build:
         description: 清理编译缓存
         type: boolean
@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
-      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v25.12.6' }}
+      OPENWRT_VERSION: ${{ inputs.openwrt_version || 'v24.10.8' }}
       ROOTFS_PARTSIZE: "512"
 
     steps:
@@ -57,6 +57,12 @@ jobs:
             ecj fastjar java-propose-classpath
           sudo timedatectl set-timezone UTC
 
+      - name: 安装 Go 构建环境
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+
       - name: 检出 OpenWrt 官方源码
         run: |
           set -euxo pipefail
@@ -65,12 +71,6 @@ jobs:
           cd openwrt
           echo "OPENWRT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
-
-      - name: 安装 OpenRung 源码构建所需 Go 工具链
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.5"
-          cache: false
 
       - name: 配置软件源与集成 OpenRung
         run: |
@@ -84,17 +84,13 @@ jobs:
           cat >> feeds.conf.default <<'EOF'
           src-git kenzo https://github.com/kenzok8/openwrt-packages.git
           src-git small https://github.com/kenzok8/small.git
-          src-git mwan3nft https://github.com/Canary233/luci-app-mwan3-nft.git
           EOF
 
           ./scripts/feeds update -a
-          # 固定支持 OpenWrt 25.12 / kernel 6.12 的 nftables mwan3 feed。
-          MWAN3_NFT_COMMIT="0c008338d3e8213d99ef5995f5eb00d51f6f6c07"
-          git -C feeds/mwan3nft checkout --detach "$MWAN3_NFT_COMMIT"
-          test "$(git -C feeds/mwan3nft rev-parse HEAD)" = "$MWAN3_NFT_COMMIT"
 
-          # Rust 构建固定使用本机 LLVM，避免 CI 环境下载 CI LLVM 引发构建失败。
-          # OpenWrt 25.12 分支默认设置 llvm.download-ci-llvm=false；保留幂等核验。
+          # 修复 OpenWrt 24.10.3 所带 Rust 1.89 在 GitHub Actions CI 中的启动崩溃。
+          # 上游 rust Makefile 将 llvm.download-ci-llvm=true 传给 x.py，
+          # Rust 在 CI 环境明确禁止该设置；改为 false，改为本机编译 LLVM。
           RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
           if [ -f "$RUST_MAKEFILE" ]; then
             sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$RUST_MAKEFILE"
@@ -108,7 +104,7 @@ jobs:
             exit 1
           fi
 
-          # 保留 Argon 3.1.0 主题与现有 LuCI 界面布局；本次只迁移基础系统版本。
+          # 集成 Argon 3.1.0 主题（兼容 OpenWrt 24.10 / opkg），作为 iStoreOS 风格界面基础。
           # 固定版本，避免上游 master 更新造成不可复现构建。
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
@@ -129,32 +125,14 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
 
-          # 用 25.12 专用 nftables 版替换官方 iptables mwan3。
-          # 上游 LuCI 包实际名称为 luci-app-mwan3（不是独立的 -nft 包名）。
-          ./scripts/feeds uninstall mwan3 luci-app-mwan3 || true
-          rm -f package/feeds/packages/mwan3 package/feeds/luci/luci-app-mwan3
-          rm -f package/feeds/mwan3nft/mwan3 package/feeds/mwan3nft/luci-app-mwan3
-          ./scripts/feeds install -p mwan3nft mwan3 luci-app-mwan3
-          ./scripts/feeds install -p luci luci-app-ttyd
-          test -s feeds/mwan3nft/mwan3/Makefile
-          test -s feeds/mwan3nft/luci-app-mwan3/Makefile
-          grep -Fq '+mwan3' feeds/mwan3nft/luci-app-mwan3/Makefile
-
-          # luci-app-syncdial 保留上游原版源码；依赖由上面的 nftables mwan3 LuCI 包满足。
-          SYNC_DIAL_COMMIT="e3afc425a979d4b1f3cf881dc6e8777d6b4370c8"
-          git clone https://github.com/GuoBaoqi/luci-app-syncdial.git package/luci-app-syncdial
-          git -C package/luci-app-syncdial checkout --detach "$SYNC_DIAL_COMMIT"
-          test "$(git -C package/luci-app-syncdial rev-parse HEAD)" = "$SYNC_DIAL_COMMIT"
-          test -s package/luci-app-syncdial/Makefile
-          grep -Fq '+luci-app-mwan3' package/luci-app-syncdial/Makefile
-
           # 从 feed 和安装链接中彻底移除 AdGuardHome，避免被依赖或后续配置误选。
           rm -rf package/feeds/kenzo/luci-app-adguardhome package/feeds/kenzo/adguardhome \
             feeds/kenzo/luci-app-adguardhome feeds/kenzo/adguardhome package/adguardhome
           test ! -e package/feeds/kenzo/luci-app-adguardhome
           test ! -e package/feeds/kenzo/adguardhome
 
-          # 保留 QuickFile 2.0.9 原版本与 Cargo.lock；仅跳过依赖声明中的 MSRV 元数据检查，
+          # QuickFile 2.0.9 的 shuck 依赖声明 Rust 1.94.1，但 OpenWrt 24.10.3 固定 Rust 1.89.0。
+          # 先保留原 QuickFile 版本与 Cargo.lock，仅让 Cargo 跳过过于严格的 MSRV 元数据检查；
           # 若源码实际使用了 1.94 才有的语言/标准库功能，编译仍会真实失败，不会绕过编译错误。
           QUICKFILE_MAKEFILE="feeds/kenzo/luci-app-quickfile/quickfile/Makefile"
           test -f "$QUICKFILE_MAKEFILE" || { echo "::error::未找到 QuickFile Makefile"; exit 1; }
@@ -167,7 +145,7 @@ jobs:
           fi
           grep -n 'CARGO_PKG_ARGS.*ignore-rust-version' "$QUICKFILE_MAKEFILE"
 
-          # LuCI 翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
+          # LuCI 24.10 的翻译包由 luci.mk 根据 CONFIG_LUCI_LANG_zh_Hans 生成；
           # 不要把隐藏的 luci-i18n-* 翻译子包当作普通 feed 包安装。
           ./scripts/feeds install -p luci luci-app-watchcat
           ./scripts/feeds install -p kenzo luci-app-lucky lucky luci-app-quickfile quickfile
@@ -198,7 +176,7 @@ jobs:
           print("Lucky pinned: upstream v2.27.2; x86_64 official SHA256 verified")
           PY
 
-          # 固定已验证的 MosDNS 版本与依赖补丁集合，避免 feed 漂移；
+          # 固定与 OpenWrt 24.10.3 自带 Go 1.23.12 兼容的 MosDNS 版本，
           python3 - <<'PY'
           from pathlib import Path
 
@@ -295,7 +273,8 @@ jobs:
           PY
 
           # Passwall 固定提交中的 Xray 25.3.31 要求 Go >= 1.24，
-          # 保留现有 Passwall 配套 Xray 25.2.21 版本；运行时计算源码包 SHA256，避免硬编码错误哈希。
+          # 而 OpenWrt 24.10.3 自带 Go 1.23.12。回退到仍兼容 Go 1.23 的
+          # Xray 25.2.21，运行时计算并写入源码包 SHA256，避免硬编码错误哈希。
           python3 - <<'PY'
           from pathlib import Path
           import hashlib
@@ -514,91 +493,77 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：从固定的官方生产源码提交重新编译，不再解包 24.10.3 IPK。
-          # 生产基线沿用 openwrt-openrung 仓库已验收的源码提交和 Linux 直连保护补丁。
-          OPENRUNG_PACKAGE_COMMIT="4421fa857e03241f4db123431c282c0babb8acd3"
-          OPENRUNG_UPSTREAM_COMMIT="9240c6aa1224dc39f998dbcd45a8f7974b1973c1"
-          OPENRUNG_VERSION="1.2.6+515"
+          # OpenRung：固定使用 Universal 1.2.6 正式 Release 的 x86_64 客户端与 LuCI IPK。
+          # Universal Release 的 x86_64 IPK 基于 OpenWrt 24.10.3；客户端为纯用户态程序，
+          # 在 24.10.8 固件中复用前先校验资产 SHA256、IPK 架构及所需文件，不复用内核模块。
+          OPENRUNG_RELEASE_TAG="openrung-universal-v1.2.6"
+          OPENRUNG_PACKAGE_COMMIT="e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc"
+          OPENRUNG_UPSTREAM_COMMIT="embedded-in-universal-release"
+          OPENRUNG_VERSION="1.2.6"
+          echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 固定打包仓库，取得官方生产版 service、guard、LuCI 和打包元数据。
+          # 下载正式 Release 的两个 IPK 与校验清单；只接受精确标签和稳定资产名。
+          mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
+          OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
+          for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk SHA256SUMS; do
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+              "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
+            test -s "/tmp/openrung-release/$asset"
+          done
+          cd /tmp/openrung-release
+          awk -v a="openrung-client_x86_64.ipk" -v b="luci-app-openrung_all.ipk" '
+            { n=$2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if(n==a || n==b){print; found[n]=1} }
+            END { if(!found[a] || !found[b]) exit 2 }
+          ' SHA256SUMS > selected.sha256
+          sha256sum -c selected.sha256
+          gzip -t openrung-client_x86_64.ipk
+          gzip -t luci-app-openrung_all.ipk
+          for spec in "openrung-client_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_all.ipk:/tmp/openrung-luci-root"; do
+            asset="${spec%%:*}"
+            destination="${spec#*:}"
+            mkdir -p "$destination/ipk"
+            tar -xzf "$asset" -C "$destination/ipk"
+            test -s "$destination/ipk/data.tar.gz"
+            tar -xzf "$destination/ipk/data.tar.gz" -C "$destination"
+          done
+          cd "$GITHUB_WORKSPACE/openwrt"
+          test -s /tmp/openrung-client-root/usr/libexec/openrung-client.bin
+          test -x /tmp/openrung-client-root/usr/bin/openrung-client
+          test -s /tmp/openrung-client-root/etc/config/openrung
+          test -x /tmp/openrung-client-root/etc/init.d/openrung
+          test -x /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard
+          test -s /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua
+          test -s /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua
+
+          # 包装 Makefile / LuCI 元数据取自发布时对应的打包仓库提交。
           git init /tmp/openwrt-openrung
           git -C /tmp/openwrt-openrung remote add origin https://github.com/mengxianbo/openwrt-openrung.git
           git -C /tmp/openwrt-openrung fetch --depth 1 origin "$OPENRUNG_PACKAGE_COMMIT"
           git -C /tmp/openwrt-openrung checkout --detach FETCH_HEAD
           test "$(git -C /tmp/openwrt-openrung rev-parse HEAD)" = "$OPENRUNG_PACKAGE_COMMIT"
-
-          # 从官方 OpenRung 源码提交构建 Linux amd64 客户端。
-          git init /tmp/openrung-upstream
-          git -C /tmp/openrung-upstream remote add origin https://github.com/openrung/openrung.git
-          git -C /tmp/openrung-upstream fetch --depth 1 origin "$OPENRUNG_UPSTREAM_COMMIT"
-          git -C /tmp/openrung-upstream checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/openrung-upstream rev-parse HEAD)" = "$OPENRUNG_UPSTREAM_COMMIT"
-
-          # 与 OpenRung 原仓库正式构建流程一致：应用 0x4f52 生产保护补丁。
-          python3 /tmp/openwrt-openrung/scripts/patch_openrung_linux_direct.py /tmp/openrung-upstream
-          cd /tmp/openrung-upstream
-          gofmt -w \
-            cmd/client/host.go \
-            cmd/client/headless.go \
-            cmd/client/tui.go \
-            cmd/client/socket_protection_linux.go \
-            cmd/client/socket_protection_other.go \
-            cmd/client/socket_protection_linux_test.go \
-            cmd/client/singbox_socket_mark_linux_test.go \
-            internal/enginepunch/enginepunch.go \
-            internal/punch/session.go \
-            internal/punch/socket_protection.go \
-            internal/punch/socket_protection_test.go \
-            connectcore/client/singbox_config.go \
-            connectcore/client/singbox_config_test.go
-          python3 /tmp/openwrt-openrung/scripts/sync_openrung_singbox_goldens.py .
-
-          # 真正执行 TCP/UDP SO_MARK 测试；不以 mock 或跳过测试代替。
-          sudo env PATH="$PATH" CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test ./cmd/client ./internal/punch ./internal/enginepunch
-          (cd connectcore && env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test ./...)
-
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-            -trimpath \
-            -tags 'with_utls,with_external_windivert' \
-            -ldflags='-s -w' \
-            -o /tmp/openrung-client \
-            ./cmd/client
-          file /tmp/openrung-client
-          test -s /tmp/openrung-client
-          readelf -h /tmp/openrung-client | grep -F 'Advanced Micro Devices X86-64'
-          if readelf -d /tmp/openrung-client 2>/dev/null | grep -q '(NEEDED)'; then
-            echo "::error::OpenRung client unexpectedly has dynamic library dependencies"
-            exit 1
-          fi
-
-          # 上面的 Go 构建在 /tmp/openrung-upstream 内执行；必须返回 OpenWrt 源码根目录，
-          # 否则 package/ 会被错误创建在上游 Go 仓库中，导致 prepare-tmpinfo 找不到 OpenRung。
-          cd "$GITHUB_WORKSPACE/openwrt"
-          test -f Makefile
-          test -d package
-          pwd
-
-          # 将原仓库的生产打包文件与 LuCI 页面原样集成；只替换客户端二进制为本次源码构建产物。
           install -m 0644 /tmp/openwrt-openrung/LICENSE LICENSE
           install -m 0644 /tmp/openwrt-openrung/DISTRIBUTION-NOTICE-ADDENDUM.md DISTRIBUTION-NOTICE-ADDENDUM.md
           mkdir -p package/openrung-client package/luci-app-openrung
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
-          mkdir -p package/openrung-client/files
-          install -m 0755 /tmp/openrung-client package/openrung-client/files/openrung-client.bin
-          install -m 0644 /tmp/openrung-upstream/LICENSE package/openrung-client/files/LICENSE
-          install -m 0644 /tmp/openrung-upstream/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
-          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-client-wrapper package/openrung-client/files/openrung-client-wrapper
-          install -m 0644 /tmp/openwrt-openrung/package/openrung-client/openrung.config package/openrung-client/files/openrung.config
-          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung.init package/openrung-client/files/openrung.init
-          install -m 0755 /tmp/openwrt-openrung/package/openrung-client/openrung-passwall-guard package/openrung-client/openrung-passwall-guard
-          install -m 0644 /tmp/openwrt-openrung/package/luci-app-openrung/controller.lua package/luci-app-openrung/controller.lua
-          install -m 0644 /tmp/openwrt-openrung/package/luci-app-openrung/openrung.lua package/luci-app-openrung/openrung.lua
 
+          # 客户端二进制与 LuCI 页面直接取自已发布并通过 SHA256 校验的正式 IPK。
+          mkdir -p package/openrung-client/files
+          install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-client.bin package/openrung-client/files/openrung-client.bin
+          install -m 0755 /tmp/openrung-client-root/usr/bin/openrung-client package/openrung-client/files/openrung-client-wrapper
+          install -m 0644 /tmp/openrung-client-root/etc/config/openrung package/openrung-client/files/openrung.config
+          install -m 0755 /tmp/openrung-client-root/etc/init.d/openrung package/openrung-client/files/openrung.init
+          install -m 0644 /tmp/openrung-client-root/usr/share/openrung/LICENSE package/openrung-client/files/LICENSE
+          install -m 0644 /tmp/openrung-client-root/usr/share/openrung/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard package/openrung-client/openrung-passwall-guard
+          install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua package/luci-app-openrung/controller.lua
+          install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua package/luci-app-openrung/openrung.lua
+
+          # 将固件内生成的包版本标记为与正式 Release 完全一致，便于 opkg 核验。
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/openrung-client/Makefile
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/luci-app-openrung/Makefile
           grep -Fqx "PKG_VERSION:=$OPENRUNG_VERSION" package/openrung-client/Makefile
@@ -606,10 +571,59 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung source build integrated for OpenWrt 25.12.6"
-          echo "OpenRung packaging source commit: $OPENRUNG_PACKAGE_COMMIT"
-          echo "OpenRung upstream source commit: $OPENRUNG_UPSTREAM_COMMIT"
+          echo "OpenRung Universal 1.2.6 Release integrated: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
+          echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
+
+          # 集成 WARP-MASQUE v2.3.2 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
+          WARP_MASQUE_TAG="v2.3.2"
+          git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
+          WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
+          git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
+
+          # 使用 v2.3.2 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
+          # 并在隧道运行期间验证 IPv4/IPv6 WAN 路由；先运行标记套接字测试再构建正式二进制。
+          python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
+          (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            GOMODCACHE="$RUNNER_TEMP/go-mod-root" GOCACHE="$RUNNER_TEMP/go-cache-root" \
+            go test ./api -run 'TestMarked' -count=1)
+
+          # Go 依赖下载/编译遇到临时网络错误时最多重试 3 次。
+          go_build_retry() {
+            local attempt=1
+            while [ "$attempt" -le 3 ]; do
+              echo "Go build attempt $attempt/3: $*"
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "Go build failed; retrying in 5 seconds..."
+                sleep 5
+              fi
+              attempt=$((attempt + 1))
+            done
+            echo "::error::Go build failed after 3 attempts"
+            return 1
+          }
+
+          (cd /tmp/usque && go_build_retry env GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/usque-bin .)
+          mkdir -p package/warp-masque/files/usr/bin package/warp-masque/files/etc/config package/warp-masque/files/etc/init.d
+          mkdir -p package/warp-masque/files/usr/libexec package/warp-masque/files/usr/lib/lua/luci/controller
+          mkdir -p package/warp-masque/files/usr/lib/lua/luci/model/cbi package/warp-masque/files/usr/share/licenses/warp-masque
+          install -m 0755 /tmp/usque-bin package/warp-masque/files/usr/bin/usque
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/files/warp-masque.config package/warp-masque/files/etc/config/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque.init package/warp-masque/files/etc/init.d/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masquectl package/warp-masque/files/usr/libexec/warp-masque
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-passwall-guard package/warp-masque/files/usr/libexec/warp-masque-passwall-guard
+          install -m 0755 /tmp/WARP-MASQUE/openwrt/files/warp-masque-runner package/warp-masque/files/usr/libexec/warp-masque-runner
+          install -m 0644 /tmp/WARP-MASQUE/luci/controller/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/controller/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/luci/model/cbi/warp-masque.lua package/warp-masque/files/usr/lib/lua/luci/model/cbi/warp-masque.lua
+          install -m 0644 /tmp/WARP-MASQUE/LICENSE package/warp-masque/files/usr/share/licenses/warp-masque/LICENSE
+          install -m 0644 /tmp/WARP-MASQUE/THIRD_PARTY_NOTICES.md package/warp-masque/files/usr/share/licenses/warp-masque/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
+          echo "WARP_MASQUE_TAG=$WARP_MASQUE_TAG" >> "$GITHUB_ENV"
+          echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
 
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
         working-directory: openwrt
@@ -658,128 +672,6 @@ jobs:
           grep -Fq '专注于 OpenWrt、网络工具、代理相关实践与自动化项目' "$STATUS_DIR/00_project_info.js"
           test "$(find "$STATUS_DIR" -maxdepth 1 -type f -name '*.js' -printf '%f\n' | sort | head -n 1)" = "00_project_info.js"
           echo "LuCI 状态概览 GitHub profile/project links integrated at TOP"
-
-      - name: 补齐 OpenWrt 25.12.6 缺失依赖并修复 Kconfig
-        working-directory: openwrt
-        shell: bash
-        run: |
-          set -euxo pipefail
-
-          # 3proxy：使用 ImmortalWrt OpenWrt 25.12 分支中已适配的完整包定义、配置和补丁。
-          IMMORTAL_PACKAGES_COMMIT="3f37537ae8f410bd300852330a0e540d71c70a95"
-          git init /tmp/immortalwrt-packages
-          git -C /tmp/immortalwrt-packages remote add origin https://github.com/immortalwrt/packages.git
-          git -C /tmp/immortalwrt-packages fetch --depth 1 origin "$IMMORTAL_PACKAGES_COMMIT"
-          git -C /tmp/immortalwrt-packages checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/immortalwrt-packages rev-parse HEAD)" = "$IMMORTAL_PACKAGES_COMMIT"
-          mkdir -p package/3proxy
-          cp -a /tmp/immortalwrt-packages/net/3proxy/. package/3proxy/
-          test -s package/3proxy/Makefile
-          test -s package/3proxy/files/3proxy.init
-
-          # kcptun-client：从原维护者 OpenWrt 包源码构建，不下载旧架构 IPK。
-          KCPTUN_COMMIT="a5983bf25dbe745c28c03902ab2ccb135f56042c"
-          git init /tmp/openwrt-kcptun
-          git -C /tmp/openwrt-kcptun remote add origin https://github.com/kuoruan/openwrt-kcptun.git
-          git -C /tmp/openwrt-kcptun fetch --depth 1 origin "$KCPTUN_COMMIT"
-          git -C /tmp/openwrt-kcptun checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/openwrt-kcptun rev-parse HEAD)" = "$KCPTUN_COMMIT"
-          mkdir -p package/kcptun
-          install -m 0644 /tmp/openwrt-kcptun/Makefile package/kcptun/Makefile
-          test -s package/kcptun/Makefile
-          # 上游 Makefile 通过 foreach + 变量展开注册 client/server，源码中不存在静态的 BuildPackage,kcptun-client 字面量。
-          # 同时核验组件列表、动态包定义和 BuildPackage 展开表达式，避免误判上游合法写法。
-          grep -Fqx 'KCPTUN_COMPONENTS:=client server' package/kcptun/Makefile
-          grep -Fq 'define Package/kcptun-$(1)' package/kcptun/Makefile
-          grep -Fq '$(eval $(call BuildPackage,kcptun-$(component)))' package/kcptun/Makefile
-          grep -Fq '$(eval $(call GoBinPackage,kcptun-$(component)))' package/kcptun/Makefile
-
-          # Boost.System 自 Boost 1.69 起为 header-only；25.12 的 Boost 拆包不再单独发布 boost-system。
-          # 用兼容元包满足旧版 Trojan 依赖名，实际头文件仍由 boost 提供。
-          mkdir -p package/boost-system-compat
-          cat > package/boost-system-compat/Makefile <<'EOF'
-          include $(TOPDIR)/rules.mk
-          PKG_NAME:=boost-system-compat
-          PKG_VERSION:=1
-          PKG_RELEASE:=1
-          PKGARCH:=all
-          include $(INCLUDE_DIR)/package.mk
-          define Package/boost-system
-            SECTION:=libs
-            CATEGORY:=Libraries
-            TITLE:=Boost.System header-only compatibility package
-            DEPENDS:=+boost
-          endef
-          define Package/boost-system/install
-            true
-          endef
-          $(eval $(call BuildPackage,boost-system))
-          EOF
-
-          # Passwall 的 v2ray-geodata / Xray 源码位于独立源码目录，显式映射到 OpenWrt 顶层 package 扫描路径。
-          test -s package/passwall-packages/v2ray-geodata/Makefile
-          test -s package/passwall-packages/xray-core/Makefile
-          rm -rf package/v2ray-geodata package/xray-core
-          mv package/passwall-packages/v2ray-geodata package/v2ray-geodata
-          mv package/passwall-packages/xray-core package/xray-core
-          grep -Fq '$(eval $(call BuildPackage,v2ray-geoip))' package/v2ray-geodata/Makefile
-          grep -Fq '$(eval $(call BuildPackage,v2ray-geosite))' package/v2ray-geodata/Makefile
-          grep -Fq '$(eval $(call BuildPackage,xray-core))' package/xray-core/Makefile
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          # Prosody 13.0.6 使用 OpenWrt 25.12 默认 Lua ABI；包名不带 5.4 后缀。
-          prosody = Path("feeds/packages/net/prosody/Makefile")
-          if not prosody.is_file():
-              raise SystemExit("Prosody Makefile missing")
-          text = prosody.read_text()
-          for old, new in (
-              ("luafilesystem5.4", "luafilesystem"),
-              ("luaexpat5.4", "luaexpat"),
-              ("luasec5.4", "luasec"),
-              ("luasocket5.4", "luasocket"),
-          ):
-              if old not in text:
-                  raise SystemExit(f"Prosody dependency anchor missing: {old}")
-              text = text.replace(old, new)
-          prosody.write_text(text)
-
-          # SSR Plus：使用 simple-obfs 提供的客户端能力；移除会制造包自身 Kconfig 递归的冗余条件。
-          ssr = Path("feeds/small/luci-app-ssr-plus/Makefile")
-          if not ssr.is_file():
-              raise SystemExit("SSR Plus Makefile missing")
-          text = ssr.read_text()
-          if "simple-obfs-client" not in text:
-              raise SystemExit("SSR Plus simple-obfs dependency anchor missing")
-          text = text.replace("simple-obfs-client", "simple-obfs")
-          text = text.replace(" if PACKAGE_$(PKG_NAME)", "")
-          ssr.write_text(text)
-
-          # LuCI WeeChat 只需要 headless daemon；明确选择 minimal 变体，避免 full/minimal 虚拟包循环依赖。
-          weechat = Path("feeds/luci/applications/luci-app-weechat/Makefile")
-          if not weechat.is_file():
-              raise SystemExit("luci-app-weechat Makefile missing")
-          text = weechat.read_text()
-          if "+weechat" not in text:
-              raise SystemExit("luci-app-weechat dependency anchor missing")
-          weechat.write_text(text.replace("+weechat", "+weechat-minimal", 1))
-
-          # 逐项确认依赖声明已指向真实包名。
-          checks = (
-              (prosody.read_text(), "+luafilesystem +luaexpat +luasec +luasocket"),
-              (ssr.read_text(), ":simple-obfs"),
-              (weechat.read_text(), "+weechat-minimal"),
-          )
-          for content, needle in checks:
-              if needle not in content:
-                  raise SystemExit(f"dependency repair verification failed: {needle}")
-          print("OpenWrt 25.12.6 dependency source repairs verified")
-          PY
-
-          echo "Added 3proxy, kcptun-client, boost-system compatibility, v2ray geodata and Xray packages"
-          echo "Disabled only unsupported TurboACC SFE/FullCone choices; flow offloading and BBR remain enabled"
 
       - name: 生成 x86_64 配置
         run: |
@@ -845,68 +737,6 @@ jobs:
           test -s "$TURBOACC_ACL"
           rm -rf feeds/luci/applications/luci-app-turboacc package/feeds/luci/luci-app-turboacc
 
-          # TurboACC：保留 25.12 可用的 nft/iptables flow offloading 与 BBR。
-          # SFE / FullCone 模块在当前 x86_64 25.12 源码树中不存在，隐藏这些未实现选项。
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          path = Path("package/turboacc/luci-app-turboacc/Makefile")
-          text = path.read_text()
-          for dep in (
-              "+PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER:kmod-fast-classifier",
-              "+PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM:kmod-shortcut-fe-cm",
-              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall:iptables-mod-fullconenat",
-              "+PACKAGE_TURBOACC_INCLUDE_FULLCONE&&PACKAGE_firewall4:kmod-nft-fullcone",
-          ):
-              if dep not in text:
-                  raise SystemExit(f"TurboACC dependency anchor missing: {dep}")
-              text = text.replace(dep + " \\\n", "")
-              text = text.replace(dep + "\n", "")
-          for symbol in (
-              "PACKAGE_TURBOACC_INCLUDE_FAST_CLASSIFIER",
-              "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
-              "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
-          ):
-              # Kconfig 声明前有缩进，使用逐行解析，不依赖固定空格或错误的转义换行。
-              lines = text.splitlines(keepends=True)
-              indexes = [i for i, line in enumerate(lines)
-                         if line.strip() == f"config {symbol}"]
-              if len(indexes) != 1:
-                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}; found={len(indexes)}")
-              index = indexes[0]
-              indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
-              lines.insert(index + 1, indent + "  depends on BROKEN\n")
-              text = "".join(lines)
-
-          # FULLCONE 的 default y 位于 config 块内；仅修改该块，不误改其他选项。
-          lines = text.splitlines(keepends=True)
-          fullcone = [i for i, line in enumerate(lines)
-                      if line.strip() == "config PACKAGE_TURBOACC_INCLUDE_FULLCONE"]
-          if len(fullcone) != 1:
-              raise SystemExit("TurboACC FULLCONE Kconfig block is ambiguous")
-          start = fullcone[0] + 1
-          end = next((i for i in range(start, len(lines))
-                      if lines[i].strip().startswith(("config ", "choice", "endchoice", "endmenu"))),
-                     len(lines))
-          defaults = [i for i in range(start, end) if lines[i].strip() == "default y"]
-          if len(defaults) != 1:
-              raise SystemExit(f"TurboACC FULLCONE default anchor mismatch: {len(defaults)}")
-          lines[defaults[0]] = lines[defaults[0]].replace("default y", "default n")
-          text = "".join(lines)
-          text = text.replace(
-              "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr \\\n",
-              "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr\n",
-          )
-          path.write_text(text)
-          for bad in ("kmod-fast-classifier", "kmod-shortcut-fe-cm", "iptables-mod-fullconenat", "kmod-nft-fullcone"):
-              if bad in path.read_text():
-                  raise SystemExit(f"Unsupported TurboACC dependency remains: {bad}")
-          for good in ("kmod-nft-offload", "kmod-tcp-bbr"):
-              if good not in path.read_text():
-                  raise SystemExit(f"TurboACC supported dependency missing: {good}")
-          print("TurboACC verified: flow offloading + BBR enabled; unsupported SFE/FullCone controls hidden")
-          PY
-
           # LuCI HTTP 80 端口直连，不再强制跳转 HTTPS；保留 HTTPS 443 与现有证书。
           # Nginx LuCI locations 明确允许全部 IPv4 / IPv6 来源；不改动防火墙规则或 uhttpd。
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -928,13 +758,20 @@ jobs:
           grep -Fq "80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
           grep -Fq "[::]:80 default_server" package/base-files/files/etc/uci-defaults/97-nginx-lan-http-no-redirect
 
-          # Nginx access whitelist: explicitly allow every IPv4 and IPv6 address
-          # at each LuCI endpoint, overriding any inherited server-level allow/deny ACL.
+          # Nginx allow-list: permit all IPv4 and IPv6 clients, including clients from other subnets.
+          # restrict_locally is explicitly included inside every LuCI endpoint so location-level ACLs
+          # override any inherited server-level deny rules (the source file is shipped in the image).
           NGINX_LUCI_LOCATIONS="feeds/packages/net/nginx/files-luci-support/luci.locations"
           test -s "$NGINX_LUCI_LOCATIONS" || {
             echo "::error::未找到 nginx-mod-luci 的 luci.locations"
             exit 1
           }
+          mkdir -p package/base-files/files/etc/nginx
+          cat > package/base-files/files/etc/nginx/restrict_locally <<'EOF'
+          allow 0.0.0.0/0;
+          allow ::/0;
+          deny all;
+          EOF
           python3 - "$NGINX_LUCI_LOCATIONS" <<'PY'
           import re
           import sys
@@ -944,36 +781,34 @@ jobs:
           content = path.read_text()
           pattern = re.compile(r"(^[ \t]*location[^\n]*\{\n)", re.M)
           matches = list(pattern.finditer(content))
-          if not matches:
-              raise SystemExit("Nginx LuCI location 数量异常：没有找到任何 location")
+          if len(matches) < 2:
+              raise SystemExit(f"Unexpected LuCI location count: {len(matches)}")
 
-          ipv4 = re.compile(r"^[ \t]*allow 0\.0\.0\.0/0;[ \t]*\n", re.M)
-          ipv6 = re.compile(r"^[ \t]*allow ::/0;[ \t]*\n", re.M)
-          rules = "        allow 0.0.0.0/0;\n        allow ::/0;\n"
-
-          # 按每个 location 的真实边界单独修复，避免相邻块的规则被误计入。
-          # 从后往前修改，保证尚未处理的原始偏移量不变。
+          include_line = "        include /etc/nginx/restrict_locally;\n"
+          include_re = re.compile(r"^[ \t]*include /etc/nginx/restrict_locally;[ \t]*\n", re.M)
           for index in reversed(range(len(matches))):
               start = matches[index].end()
               end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
               block = content[start:end]
-              block = ipv4.sub("", block)
-              block = ipv6.sub("", block)
-              content = content[:start] + rules + block + content[end:]
+              block = include_re.sub("", block)
+              block = re.sub(r"^[ \t]*allow (?:0\.0\.0\.0/0|::/0);[ \t]*\n", "", block, flags=re.M)
+              content = content[:start] + include_line + block + content[end:]
 
-          # 再次解析并逐块严格核验：每个 location 恰好一条 IPv4 和一条 IPv6 全地址规则。
           verified = list(pattern.finditer(content))
           if len(verified) != len(matches):
-              raise SystemExit("Nginx LuCI location 数量在修复过程中发生变化")
+              raise SystemExit("LuCI location count changed during ACL patch")
           for index, match in enumerate(verified):
               start = match.end()
               end = verified[index + 1].start() if index + 1 < len(verified) else len(content)
               block = content[start:end]
-              if len(ipv4.findall(block)) != 1 or len(ipv6.findall(block)) != 1:
-                  raise SystemExit(f"Nginx location #{index + 1} IPv4/IPv6 白名单校验失败")
+              if len(include_re.findall(block)) != 1:
+                  raise SystemExit(f"LuCI location #{index + 1} does not include restrict_locally exactly once")
 
+          acl = Path("package/base-files/files/etc/nginx/restrict_locally").read_text().splitlines()
+          if acl != ["allow 0.0.0.0/0;", "allow ::/0;", "deny all;"]:
+              raise SystemExit("Nginx restrict_locally content verification failed")
           path.write_text(content)
-          print(f"Nginx LuCI ACL verified: {len(verified)} locations; each has exactly one IPv4 and IPv6 allow-all rule")
+          print(f"Nginx ACL verified: {len(verified)} LuCI locations include IPv4/IPv6 allow-all ACL")
           PY
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
@@ -1004,115 +839,13 @@ jobs:
           CONFIG_TARGET_ROOTFS_PARTSIZE=512
           CONFIG_TARGET_KERNEL_PARTSIZE=32
           EOF
-          # 使用 OpenWrt 25.12.6 自身的内核默认配置。\n\n          # DAE / DAED / LuCI 前端作为本地 package 注册，避免 feeds 安装器
-          # 在条件依赖解析阶段漏掉两个后端包；源码、补丁和运行文件均完整保留。
-          # 本地复制也保证 luci-app-daede Makefile 中 ../dae/files 与 ../daed/files 路径有效。
-          # OpenWrt 只递归扫描 package/<category>/<package>/Makefile；
-          # 直接放在 package/dae/Makefile 会被忽略，导致依赖仍显示 does not exist。
-          # 三个目录放在同一 category 下，也保持 luci-app-daede 的 ../dae、../daed 相对路径。
-          # DAE / DAED / luci-app-daede 不属于 OpenWrt 25.12.6 官方源码包集合，
-          # 且 small feed 当前 Makefile 无法被 25.12.6 正确解析为可用包。
-          # 固件配置并未要求这三个包；不引入第三方替代版本，避免破坏官方依赖解析。
-          ./scripts/feeds uninstall dae daed luci-app-daede || true
-          rm -rf package/feeds/small/dae package/feeds/small/daed package/feeds/small/luci-app-daede
-          for pkg in dae daed luci-app-daede; do
-            if [ -e "package/feeds/small/$pkg" ]; then
-              echo "::error::未能排除与 OpenWrt 25.12.6 不兼容的第三方包 $pkg"
-              exit 1
-            fi
-          done
-          echo "Excluded non-native DAE/DAED packages; using OpenWrt 25.12.6 package set"
+          make defconfig
 
-          make prepare-tmpinfo 2>&1 | tee /tmp/openwrt-prepare-tmpinfo.log
-
-          # 修复第三方包生成的 Kconfig 自依赖：这类 depends on PACKAGE_<自身>
-          # 会让包永远不可选，并触发 Kconfig recursive dependency。
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("tmp/.config-package.in")
-          if not path.is_file():
-              raise SystemExit("tmp/.config-package.in was not generated")
-          import re
-
-          lines = path.read_text().splitlines()
-          output = []
-          current = None
-          removed = []
-          rewritten = []
-          for line in lines:
-              stripped = line.strip()
-              if stripped.startswith("config "):
-                  current = stripped.split(None, 1)[1]
-              if current and stripped.startswith("depends on "):
-                  expression = stripped[len("depends on "):]
-                  token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(current) + r"(?![A-Za-z0-9_])")
-                  if token.search(expression):
-                      # Remove only the package's self-reference; retain every other dependency.
-                      expression = token.sub("y", expression)
-                      expression = re.sub(r"\by\s*&&\s*", "", expression)
-                      expression = re.sub(r"\s*&&\s*y\b", "", expression)
-                      expression = re.sub(r"\by\s*\|\|\s*", "", expression)
-                      expression = re.sub(r"\s*\|\|\s*y\b", "", expression)
-                      expression = expression.strip().strip("() ").strip()
-                      removed.append(current)
-                      if not expression or expression == "y":
-                          continue
-                      line = line[:len(line) - len(line.lstrip())] + "depends on " + expression
-                      rewritten.append(current)
-              output.append(line)
-          path.write_text("\n".join(output) + "\n")
-          print("Removed package Kconfig self-dependencies:", sorted(set(removed)))
-          print("Rewrote mixed dependency expressions:", sorted(set(rewritten)))
-          # Verify the two reported cycles are gone from their own Kconfig blocks.
-          for symbol in ("PACKAGE_luci-app-fchomo", "PACKAGE_luci-app-ssr-plus"):
-              active = None
-              for line in path.read_text().splitlines():
-                  stripped = line.strip()
-                  if stripped.startswith("config "):
-                      active = stripped.split(None, 1)[1]
-                  if active == symbol and stripped.startswith("depends on ") and re.search(r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])", stripped):
-                      raise SystemExit(f"Unresolved Kconfig self-dependency: {symbol}: {stripped}")
-          PY
-
-          # 缺包警告必须清零；不能让 defconfig 静默丢弃依赖。
-          if grep -E "WARNING: Makefile .* dependency on .* does not exist|WARNING: No feed for package" /tmp/openwrt-prepare-tmpinfo.log; then
-            echo "::error::OpenWrt 25.12.6 仍有未解析的软件包依赖"
-            exit 1
-          fi
-          grep -Fq 'config PACKAGE_openrung-client' tmp/.config-package.in || {
-            echo "::error::OpenRung package Makefile was not registered in OpenWrt Kconfig"
-            find package/openrung-client -maxdepth 2 -type f -print
-            grep -n -i 'openrung' tmp/.config-package.in || true
-            exit 1
-          }
-          grep -Fq 'config PACKAGE_luci-app-openrung' tmp/.config-package.in || {
-            echo "::error::OpenRung LuCI package Makefile was not registered in OpenWrt Kconfig"
-            exit 1
-          }
-
-          # 若 Kconfig 解析失败，打印出错行及其所属 package symbol，便于精确定位 Makefile。
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("tmp/.config-package.in")
-          lines = p.read_text().splitlines()
-          for i, line in enumerate(lines):
-              if "\\" in line or (i and "depends on" in line and lines[i-1].rstrip().endswith("\\")):
-                  lo, hi = max(0, i-4), min(len(lines), i+5)
-                  print(f"\n--- Kconfig suspicious lines {lo+1}-{hi} ---")
-                  for n in range(lo, hi):
-                      print(f"{n+1}: {lines[n]}")
-          PY
-          make defconfig 2>&1 | tee /tmp/openwrt-defconfig.log
-          if grep -E "WARNING: Makefile .* dependency on .* does not exist|WARNING: No feed for package|recursive dependency detected" /tmp/openwrt-defconfig.log; then
-            echo "::error::Kconfig still reports missing dependencies or recursive package dependencies"
-            exit 1
-          fi
           # 所有承诺预装的插件必须在 defconfig 后仍然处于选中状态。
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-mosdns luci-app-serverchan luci-theme-argon mwan3 luci-app-mwan3 luci-app-syncdial ttyd luci-app-ttyd"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -1206,19 +939,18 @@ jobs:
             -o -name '*.manifest' \) \
             -exec cp -v {} release/ \;
           find openwrt/bin/packages -type f \
-            \( -name '*passwall*.apk'  -o -name '*turboacc*.apk' \
-            -o -name '*lucky*.apk' -o -name '*quickfile*.apk' \
-            -o -name '*watchcat*.apk' -o -name '*mosdns*.apk' \
-            -o -name '*serverchan*.apk' -o -name '*syncdial*.apk' \
-            -o -name '*mwan3*.apk' -o -name '*ttyd*.apk' \
-            -o -name '*wechatpush*.apk' \) \
+            \( -name '*passwall*.ipk'  -o -name '*turboacc*.ipk' \
+            -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
+            -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat luci-app-mosdns luci-app-serverchan luci-theme-argon mwan3 luci-app-mwan3 luci-app-syncdial ttyd luci-app-ttyd; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -1239,21 +971,16 @@ jobs:
             fi
           done
           echo "最终 manifest 已确认不包含 AdGuardHome / AirPlay 2 及音频组件"
-          for pkg in warp-masque luci-app-warp-masque; do
-            if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
-              echo "::error::WARP-MASQUE 不应进入 25.12.6 固件：$pkg"
-              exit 1
-            fi
-          done
-          echo "WARP-MASQUE exclusion verified in final manifest"
           cp "$MANIFEST" release/INSTALLED-PACKAGES.manifest
           cat > release/BUILD-INFO.txt <<EOF
           OpenWrt version: $OPENWRT_VERSION
           OpenWrt commit: $OPENWRT_COMMIT
-          OpenRung build mode: source rebuild (no legacy IPK reuse)
+          OpenRung Release: $OPENRUNG_RELEASE_TAG
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
+          WARP-MASQUE release: $WARP_MASQUE_TAG
+          WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           Passwall version: 25.4.1
@@ -1261,7 +988,7 @@ jobs:
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Lucky version: 2.27.2 (official x86_64 release binary)
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, MosDNS, WeChatPush, mwan3 nftables + LuCI, Syncdial, Web terminal (ttyd)
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
           Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
@@ -1290,13 +1017,14 @@ jobs:
             - Lucky：2.27.2（官方 x86_64 稳定版，替换已确认启动崩溃的 3.5.0）
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
+            - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }}（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
             - 根文件系统分区规划：512MB
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、MosDNS、WeChatPush、mwan3 nftables、Syncdial、网页版终端（ttyd）
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
             - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
 
-            WARP-MASQUE 不包含在本版中。请下载后核对 SHA256SUMS；首次启动请通过控制台确认网卡与启动模式。
+            请下载后核对 SHA256SUMS。首次启动请通过控制台确认网卡与启动模式。
           files: release/*
           fail_on_unmatched_files: true
           generate_release_notes: true
