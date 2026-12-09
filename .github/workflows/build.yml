@@ -680,7 +680,12 @@ jobs:
           mkdir -p package/kcptun
           install -m 0644 /tmp/openwrt-kcptun/Makefile package/kcptun/Makefile
           test -s package/kcptun/Makefile
-          grep -Fq 'BuildPackage,kcptun-client' package/kcptun/Makefile
+          # 上游 Makefile 通过 foreach + 变量展开注册 client/server，源码中不存在静态的 BuildPackage,kcptun-client 字面量。
+          # 同时核验组件列表、动态包定义和 BuildPackage 展开表达式，避免误判上游合法写法。
+          grep -Fqx 'KCPTUN_COMPONENTS:=client server' package/kcptun/Makefile
+          grep -Fq 'define Package/kcptun-$(1)' package/kcptun/Makefile
+          grep -Fq '$(eval $(call BuildPackage,kcptun-$(component)))' package/kcptun/Makefile
+          grep -Fq '$(eval $(call GoBinPackage,kcptun-$(component)))' package/kcptun/Makefile
 
           # Boost.System 自 Boost 1.69 起为 header-only；25.12 的 Boost 拆包不再单独发布 boost-system。
           # 用兼容元包满足旧版 Trojan 依赖名，实际头文件仍由 boost 提供。
