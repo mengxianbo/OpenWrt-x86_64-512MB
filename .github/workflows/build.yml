@@ -471,6 +471,8 @@ jobs:
               (controller.read_text(), 'fetch_ip("api6.ipify.org")'),
               (controller.read_text(), "https://ipwho.is/%s"),
               (footer.read_text(), 'id="passwall-outboard-status"'),
+              (footer.read_text(), "position: fixed"),
+              (footer.read_text(), "z-index: 9999"),
               (footer.read_text(), "XHR.poll(10"),
               (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
               (footer.read_text(), "left: 50%"),
@@ -493,9 +495,9 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：固定使用 Universal 1.2.6 正式 Release 的 x86_64 客户端与 LuCI IPK。
-          # Universal Release 的 x86_64 IPK 基于 OpenWrt 24.10.3；客户端为纯用户态程序，
-          # 在 24.10.8 固件中复用前先校验资产 SHA256、IPK 架构及所需文件，不复用内核模块。
+          # OpenRung：使用 2026-12-09 已刷新并通过 IPv6 parity CI 的 Universal 1.2.6 正式资产。
+          # 对应打包/源码提交 e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc；下载时逐项校验 Release SHA256。
+          # 24.10.3 基线 IPK 仅提取用户态客户端、init/guard 与 LuCI 文件，不复用内核模块。
           OPENRUNG_RELEASE_TAG="openrung-universal-v1.2.6"
           OPENRUNG_PACKAGE_COMMIT="e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc"
           OPENRUNG_UPSTREAM_COMMIT="embedded-in-universal-release"
@@ -576,13 +578,13 @@ jobs:
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
-          # 集成 WARP-MASQUE v2.3.2 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
-          WARP_MASQUE_TAG="v2.3.2"
+          # 集成 WARP-MASQUE v2.3.3 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
+          WARP_MASQUE_TAG="v2.3.3"
           git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
           WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
           git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
 
-          # 使用 v2.3.2 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
+          # 使用 v2.3.3 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
           # 并在隧道运行期间验证 IPv4/IPv6 WAN 路由；先运行标记套接字测试再构建正式二进制。
           python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
           (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
@@ -810,6 +812,51 @@ jobs:
           path.write_text(content)
           print(f"Nginx ACL verified: {len(verified)} LuCI locations include IPv4/IPv6 allow-all ACL")
           PY
+
+          # 跨网段访问：允许上游主路由 LAN 经本机 WAN 口访问 OpenWrt，
+          # 并按用户已确认的策略开放 WAN -> LAN 全协议/全端口转发；保留现有 WAN NAT 配置。
+          # 配合 Nginx restrict_locally 的 IPv4/IPv6 allow-all，解决不同网段访问 LuCI/内网服务被拦截。
+          cat > package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all <<'EOF'
+          #!/bin/sh
+          [ -s /etc/config/firewall ] || exit 0
+
+          find_zone() {
+              target="$1"
+              for section in $(uci -q show firewall | sed -n 's/^firewall\.\(@zone\[[0-9][0-9]*\]\)=zone$/\1/p'); do
+                  [ "$(uci -q get "firewall.${section}.name")" = "$target" ] && {
+                      printf '%s' "$section"
+                      return 0
+                  }
+              done
+              return 1
+          }
+
+          wan_zone="$(find_zone wan)" || {
+              logger -t firewall-wan-lan "WAN zone not found; cannot apply cross-subnet access policy"
+              exit 1
+          }
+          lan_zone="$(find_zone lan)" || {
+              logger -t firewall-wan-lan "LAN zone not found; cannot apply cross-subnet access policy"
+              exit 1
+          }
+
+          # WAN 入站允许访问路由器本机服务；WAN/LAN 转发均允许。
+          for field in input output forward; do
+              uci set "firewall.${wan_zone}.${field}=ACCEPT"
+              uci set "firewall.${lan_zone}.${field}=ACCEPT"
+          done
+
+          # 显式创建 wan -> lan 转发；命名 section 便于重复执行且不会产生重复规则。
+          uci set firewall.allow_wan_to_lan='forwarding'
+          uci set firewall.allow_wan_to_lan.src='wan'
+          uci set firewall.allow_wan_to_lan.dest='lan'
+          uci commit firewall
+          exit 0
+          EOF
+          chmod 0755 package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq "firewall.allow_wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq "firewall.allow_wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq 'firewall.${wan_zone}.${field}=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
