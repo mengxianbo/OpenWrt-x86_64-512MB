@@ -1033,24 +1033,46 @@ jobs:
           path = Path("tmp/.config-package.in")
           if not path.is_file():
               raise SystemExit("tmp/.config-package.in was not generated")
+          import re
+
           lines = path.read_text().splitlines()
           output = []
           current = None
           removed = []
+          rewritten = []
           for line in lines:
               stripped = line.strip()
               if stripped.startswith("config "):
                   current = stripped.split(None, 1)[1]
-              if current and stripped == f"depends on {current}":
-                  removed.append(current)
-                  continue
+              if current and stripped.startswith("depends on "):
+                  expression = stripped[len("depends on "):]
+                  token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(current) + r"(?![A-Za-z0-9_])")
+                  if token.search(expression):
+                      # Remove only the package's self-reference; retain every other dependency.
+                      expression = token.sub("y", expression)
+                      expression = re.sub(r"\by\s*&&\s*", "", expression)
+                      expression = re.sub(r"\s*&&\s*y\b", "", expression)
+                      expression = re.sub(r"\by\s*\|\|\s*", "", expression)
+                      expression = re.sub(r"\s*\|\|\s*y\b", "", expression)
+                      expression = expression.strip().strip("() ").strip()
+                      removed.append(current)
+                      if not expression or expression == "y":
+                          continue
+                      line = line[:len(line) - len(line.lstrip())] + "depends on " + expression
+                      rewritten.append(current)
               output.append(line)
           path.write_text("\n".join(output) + "\n")
-          print("Removed tautological package Kconfig dependencies:", sorted(set(removed)))
-          # The previous failure explicitly reported these package symbols.
+          print("Removed package Kconfig self-dependencies:", sorted(set(removed)))
+          print("Rewrote mixed dependency expressions:", sorted(set(rewritten)))
+          # Verify the two reported cycles are gone from their own Kconfig blocks.
           for symbol in ("PACKAGE_luci-app-fchomo", "PACKAGE_luci-app-ssr-plus"):
-              if symbol not in removed and f"config {symbol}" in path.read_text():
-                  print(f"No direct self-dependency remained for {symbol}")
+              active = None
+              for line in path.read_text().splitlines():
+                  stripped = line.strip()
+                  if stripped.startswith("config "):
+                      active = stripped.split(None, 1)[1]
+                  if active == symbol and stripped.startswith("depends on ") and re.search(r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])", stripped):
+                      raise SystemExit(f"Unresolved Kconfig self-dependency: {symbol}: {stripped}")
           PY
 
           # 缺包警告必须清零；不能让 defconfig 静默丢弃依赖。
