@@ -875,7 +875,7 @@ jobs:
                   raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}; found={len(indexes)}")
               index = indexes[0]
               indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
-              lines.insert(index + 1, indent + "  depends on BROKEN\\n")
+              lines.insert(index + 1, indent + "  depends on BROKEN\n")
               text = "".join(lines)
 
           # FULLCONE 的 default y 位于 config 块内；仅修改该块，不误改其他选项。
