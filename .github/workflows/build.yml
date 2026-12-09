@@ -878,13 +878,13 @@ jobs:
               "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
               "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
           ):
-              pattern = rf"(?m)^(    config {re.escape(symbol)}\n)"
-              text, count = re.subn(pattern, r"\1    depends on BROKEN\n", text, count=1)
-              if count != 1:
+              anchor = f"config {symbol}\\n"
+              if text.count(anchor) != 1:
                   raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}")
+              text = text.replace(anchor, anchor + "    depends on BROKEN\\n", 1)
           text, count = re.subn(
-              r"(?m)^(    config PACKAGE_TURBOACC_INCLUDE_FULLCONE\n(?:.*\n){0,3}?\s*)default y$",
-              r"\1default n",
+              r"(?m)^([ \\t]*config PACKAGE_TURBOACC_INCLUDE_FULLCONE\\n(?:.*\\n){0,3}?\\s*)default y$",
+              r"\\1default n",
               text,
               count=1,
           )
