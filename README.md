@@ -58,7 +58,7 @@
 4. 等待任务完成。
 5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.3 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.3`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 1.2.6 最新刷新正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：2026-12-09 IPv6 parity 构建资产，对应打包/源码提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`。构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 Release 的 `SHA256SUMS` 校验后提取文件纳入固件；不会误用旧的 `1.2.6+515` 专版 IPK。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
 
-也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。
+也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。 独立 OpenRung IPK 工作流的自动推送构建也仅限 main；其他分支只可手动触发，不会因暂存修改自动编译。
 
 ## Nginx / LuCI 跨网段访问白名单
 
