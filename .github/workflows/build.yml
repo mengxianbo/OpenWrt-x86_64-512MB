@@ -1025,6 +1025,25 @@ jobs:
           CONFIG_KERNEL_DEBUG_INFO=y
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
           EOF
+
+          # luci-app-daede 依赖 DAE 与 DAED。虽然 feed 源码已检出，
+          # 仍需在 package/feeds 中显式注册这两个核心包，不能只留下 LuCI 前端。
+          for pkg in dae daed; do
+            test -s "feeds/small/$pkg/Makefile" || {
+              echo "::error::small feed 中缺少 $pkg 源码 Makefile"
+              exit 1
+            }
+          done
+          ./scripts/feeds install -p small dae daed
+          for pkg in dae daed; do
+            test -e "package/feeds/small/$pkg/Makefile" || {
+              echo "::error::DAE/DAED 未成功注册：$pkg"
+              find package/feeds/small -maxdepth 2 -iname '*dae*' -print || true
+              exit 1
+            }
+          done
+          echo "DAE and DAED feed packages explicitly registered"
+
           make prepare-tmpinfo 2>&1 | tee /tmp/openwrt-prepare-tmpinfo.log
 
           # 修复第三方包生成的 Kconfig 自依赖：这类 depends on PACKAGE_<自身>
