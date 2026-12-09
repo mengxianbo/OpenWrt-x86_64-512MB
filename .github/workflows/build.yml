@@ -883,18 +883,32 @@ jobs:
               "PACKAGE_TURBOACC_INCLUDE_SHORTCUT_FE_CM",
               "PACKAGE_TURBOACC_INCLUDE_FULLCONE",
           ):
-              anchor = f"config {symbol}\\n"
-              if text.count(anchor) != 1:
-                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}")
-              text = text.replace(anchor, anchor + "    depends on BROKEN\\n", 1)
-          text, count = re.subn(
-              r"(?m)^([ \\t]*config PACKAGE_TURBOACC_INCLUDE_FULLCONE\\n(?:.*\\n){0,3}?\\s*)default y$",
-              r"\\1default n",
-              text,
-              count=1,
-          )
-          if count != 1:
-              raise SystemExit("TurboACC FULLCONE default was not changed to n")
+              # Kconfig 声明前有缩进，使用逐行解析，不依赖固定空格或错误的转义换行。
+              lines = text.splitlines(keepends=True)
+              indexes = [i for i, line in enumerate(lines)
+                         if line.strip() == f"config {symbol}"]
+              if len(indexes) != 1:
+                  raise SystemExit(f"TurboACC Kconfig option anchor mismatch: {symbol}; found={len(indexes)}")
+              index = indexes[0]
+              indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
+              lines.insert(index + 1, indent + "  depends on BROKEN\\n")
+              text = "".join(lines)
+
+          # FULLCONE 的 default y 位于 config 块内；仅修改该块，不误改其他选项。
+          lines = text.splitlines(keepends=True)
+          fullcone = [i for i, line in enumerate(lines)
+                      if line.strip() == "config PACKAGE_TURBOACC_INCLUDE_FULLCONE"]
+          if len(fullcone) != 1:
+              raise SystemExit("TurboACC FULLCONE Kconfig block is ambiguous")
+          start = fullcone[0] + 1
+          end = next((i for i in range(start, len(lines))
+                      if lines[i].strip().startswith(("config ", "choice", "endchoice", "endmenu"))),
+                     len(lines))
+          defaults = [i for i in range(start, end) if lines[i].strip() == "default y"]
+          if len(defaults) != 1:
+              raise SystemExit(f"TurboACC FULLCONE default anchor mismatch: {len(defaults)}")
+          lines[defaults[0]] = lines[defaults[0]].replace("default y", "default n")
+          text = "".join(lines)
           text = text.replace(
               "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr \\\n",
               "+PACKAGE_TURBOACC_INCLUDE_BBR_CCA:kmod-tcp-bbr\n",
