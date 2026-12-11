@@ -495,23 +495,22 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：使用 2026-12-09 已刷新并通过 IPv6 parity CI 的 Universal 1.2.6 正式资产。
-          # 对应打包/源码提交 e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc；下载时逐项校验 Release SHA256。
-          # 24.10.3 基线 IPK 仅提取用户态客户端、init/guard 与 LuCI 文件，不复用内核模块。
-          OPENRUNG_RELEASE_TAG="openrung-universal-v1.2.6"
-          OPENRUNG_PACKAGE_COMMIT="e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc"
-          OPENRUNG_UPSTREAM_COMMIT="embedded-in-universal-release"
-          OPENRUNG_VERSION="1.2.6"
+          # OpenRung：固定使用 OpenWrt 24.10.8 x86_64 官方正式版 1.2.7+766。
+          # 发布标签对应的打包仓库提交固定为 24670e7f98d880b7e580b21d2c9f246e67b0213f。
+          # 固件与插件目标均为 OpenWrt 24.10.8 x86_64；从正式 IPK 提取客户端、IPv6 策略、
+          # PassWall guard、LuCI 控制器和 Broker 域名视图，不自行重编译或替换上游逻辑。
+          OPENRUNG_RELEASE_TAG="openrung-openwrt-24.10.8-x86_64-v1.2.7+766"
+          OPENRUNG_PACKAGE_COMMIT="24670e7f98d880b7e580b21d2c9f246e67b0213f"
+          OPENRUNG_UPSTREAM_COMMIT="embedded-in-release-ipk"
+          OPENRUNG_VERSION="1.2.7+766"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载正式 Release 的 x86_64 IPK 与 LuCI 包。
-          # 该 Universal Release 于 2026-12-09 仅刷新 ARM 资产；x86_64 IPK 保留原正式资产。
-          # Release 的 SHA256SUMS 对 x86_64 IPK 条目与实际资产不一致；改用 GitHub Release API
-          # 提供的资产 digest 固定校验，避免错误清单阻断固件构建，也不关闭完整性校验。
+          # 下载 1.2.7+766 正式 Release 的 x86_64 客户端与 LuCI IPK。
+          # 使用 GitHub Release API 返回的资产 SHA256 digest 固定校验，确保下载内容与正式资产一致。
           mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
           OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
           for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk; do
@@ -521,8 +520,8 @@ jobs:
           done
           cd /tmp/openrung-release
           cat > selected.sha256 <<'EOF'
-          52932c732601f3cf2a049764a3494af1a171c2f3dc23be26757b079141983557  openrung-client_x86_64.ipk
-          d7b3dd70f8f6be63c6d178fb9327fbca934694ae092bba89d9ceb2fc1f454627  luci-app-openrung_all.ipk
+          86b66c3b9e75ef2dce3e22b655efc881801b28d1c8f0b9bf66f9256b00e39439  openrung-client_x86_64.ipk
+          5f65ad05af96b3fb4f77cb8944eccb0ef6c2949c38c2dfe11d32da2d1b4f8bfd  luci-app-openrung_all.ipk
           EOF
           sha256sum -c selected.sha256
           gzip -t openrung-client_x86_64.ipk
@@ -541,8 +540,11 @@ jobs:
           test -s /tmp/openrung-client-root/etc/config/openrung
           test -x /tmp/openrung-client-root/etc/init.d/openrung
           test -x /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard
+          test -x /tmp/openrung-client-root/usr/libexec/openrung-ipv6-policy
+          test -s /tmp/openrung-client-root/usr/share/openrung/COPYRIGHT.md
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua
+          test -s /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm
 
           # 包装 Makefile / LuCI 元数据取自发布时对应的打包仓库提交。
           git init /tmp/openwrt-openrung
@@ -570,9 +572,13 @@ jobs:
           install -m 0755 /tmp/openrung-client-root/etc/init.d/openrung package/openrung-client/files/openrung.init
           install -m 0644 /tmp/openrung-client-root/usr/share/openrung/LICENSE package/openrung-client/files/LICENSE
           install -m 0644 /tmp/openrung-client-root/usr/share/openrung/THIRD_PARTY_NOTICES.md package/openrung-client/files/THIRD_PARTY_NOTICES.md
+          install -m 0644 /tmp/openrung-client-root/usr/share/openrung/COPYRIGHT.md package/openrung-client/files/COPYRIGHT.md
           install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-passwall-guard package/openrung-client/openrung-passwall-guard
+          install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-ipv6-policy package/openrung-client/openrung-ipv6-policy
           install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/controller/openrung.lua package/luci-app-openrung/controller.lua
           install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua package/luci-app-openrung/openrung.lua
+          mkdir -p package/luci-app-openrung/luasrc/view/cbi
+          install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm package/luci-app-openrung/luasrc/view/cbi/openrung_broker_domain.htm
 
           # 将固件内生成的包版本标记为与正式 Release 完全一致，便于 opkg 核验。
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/openrung-client/Makefile
@@ -582,7 +588,7 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung Universal 1.2.6 Release integrated: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung official OpenWrt 24.10.8 x86_64 $OPENRUNG_VERSION integrated: $OPENRUNG_RELEASE_TAG"
           echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
