@@ -865,9 +865,8 @@ jobs:
           print(f"Nginx ACL verified: {len(verified)} LuCI locations include IPv4/IPv6 allow-all ACL")
           PY
 
-          # 跨网段访问：允许上游主路由 LAN 经本机 WAN 口访问 OpenWrt，
-          # 并按用户已确认的策略开放 WAN -> LAN 全协议/全端口转发；保留现有 WAN NAT 配置。
-          # 配合 Nginx restrict_locally 的 IPv4/IPv6 allow-all，解决不同网段访问 LuCI/内网服务被拦截。
+          # WAN 防火墙按用户指定策略：入站拒绝、出站接受、区域内转发拒绝、启用动态伪装；
+          # 同时单独允许 WAN -> LAN 全协议/全端口区域转发。WAN 入站不开放路由器本机服务。
           cat > package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all <<'EOF'
           #!/bin/sh
           [ -s /etc/config/firewall ] || exit 0
@@ -884,21 +883,17 @@ jobs:
           }
 
           wan_zone="$(find_zone wan)" || {
-              logger -t firewall-wan-lan "WAN zone not found; cannot apply cross-subnet access policy"
-              exit 1
-          }
-          lan_zone="$(find_zone lan)" || {
-              logger -t firewall-wan-lan "LAN zone not found; cannot apply cross-subnet access policy"
+              logger -t firewall-wan-lan "WAN zone not found; cannot apply requested WAN policy"
               exit 1
           }
 
-          # WAN 入站允许访问路由器本机服务；WAN/LAN 转发均允许。
-          for field in input output forward; do
-              uci set "firewall.${wan_zone}.${field}=ACCEPT"
-              uci set "firewall.${lan_zone}.${field}=ACCEPT"
-          done
+          # LuCI WAN 区域：Input=REJECT、Output=ACCEPT、Forward=REJECT、Masquerading=启用。
+          uci set "firewall.${wan_zone}.input=REJECT"
+          uci set "firewall.${wan_zone}.output=ACCEPT"
+          uci set "firewall.${wan_zone}.forward=REJECT"
+          uci set "firewall.${wan_zone}.masq=1"
 
-          # 显式创建 wan -> lan 转发；命名 section 便于重复执行且不会产生重复规则。
+          # 区域转发是独立规则，不受 WAN 区域内 forward=REJECT 的设置影响。
           uci set firewall.allow_wan_to_lan='forwarding'
           uci set firewall.allow_wan_to_lan.src='wan'
           uci set firewall.allow_wan_to_lan.dest='lan'
@@ -907,9 +902,12 @@ jobs:
           EOF
           chmod 0755 package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           sh -n package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq 'input=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq 'output=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq 'forward=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          grep -Fq 'masq=1' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           grep -Fq "firewall.allow_wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
           grep -Fq "firewall.allow_wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq 'firewall.${wan_zone}.${field}=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
