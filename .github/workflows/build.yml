@@ -495,38 +495,77 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：默认使用 OpenRung Universal 9.9.9.1 正式 Release。
-          # Universal Release 基于 1.2.7+766 正式逻辑；固定 Release 标签对应源码提交，禁止跟随浮动分支。
-          # 固件目标保持 OpenWrt 24.10.8 x86_64；从 Universal x86_64 OPKG IPK 提取客户端、IPv6 策略、
-          # PassWall guard、LuCI 控制器和 Broker 域名视图，不自行重编译或替换上游逻辑。
-          OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.1"
-          OPENRUNG_PACKAGE_COMMIT="0f7cd0bdfd4140aec359b1c270bedb9aac44e148"
+          # OpenRung：只替换为 OpenRung Universal 9.9.9.2 正式 Release；其余固件组件与配置保持不变。
+          # 通过 Release API 获取正式 x86_64 OPKG IPK 资产及官方 SHA256 digest，不跟随浮动分支。
+          OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.2"
+          OPENRUNG_VERSION="9.9.9.2"
+          OPENRUNG_PACKAGE_COMMIT="$(git ls-remote https://github.com/mengxianbo/openwrt-openrung.git "refs/tags/$OPENRUNG_RELEASE_TAG" "refs/tags/$OPENRUNG_RELEASE_TAG^{}" | awk '$2 ~ /\\^\\{\\}$/ {print $1; found=1; exit} {plain=$1} END {if (!found && plain) print plain}')"
+          test -n "$OPENRUNG_PACKAGE_COMMIT" || { echo "::error::无法解析 OpenRung 9.9.9.2 对应的源码标签"; exit 1; }
           OPENRUNG_UPSTREAM_COMMIT="embedded-in-release-ipk"
-          OPENRUNG_VERSION="9.9.9.1"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载 Universal 9.9.9.1 的 x86_64 OPKG 客户端与 LuCI IPK；固件内重打包版本统一为 9.9.9.1-r1。
-          # 使用 GitHub Release API 返回的资产 SHA256 digest 固定校验，确保下载内容与正式资产一致。
+          # 从正式 Release API 选取 x86_64 客户端与 all 架构 LuCI IPK，并逐个校验官方 SHA256。
           mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
-          OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk; do
-            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
-              "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
-            test -s "/tmp/openrung-release/$asset"
-          done
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import urllib.request
+          from pathlib import Path
+
+          tag = "openrung-universal-v9.9.9.2"
+          version = "9.9.9.2"
+          api = f"https://api.github.com/repos/mengxianbo/openwrt-openrung/releases/tags/{tag}"
+          request = urllib.request.Request(api, headers={
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "OpenWrt-GitHub-Actions"
+          })
+          with urllib.request.urlopen(request, timeout=60) as response:
+              release = json.load(response)
+
+          assets = release.get("assets", [])
+          expected = [
+              ("openrung-client", "_openwrt-opkg_x86_64.ipk"),
+              ("luci-app-openrung", "_openwrt-opkg_all.ipk"),
+          ]
+          output = Path("/tmp/openrung-release")
+          selected = []
+          for prefix, suffix in expected:
+              matches = [
+                  item for item in assets
+                  if item.get("name", "").startswith(f"{prefix}_{version}")
+                  and item.get("name", "").endswith(suffix)
+              ]
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one {prefix} {version} {suffix} asset; found {len(matches)}"
+                  )
+              asset = matches[0]
+              digest = asset.get("digest", "")
+              if not digest.startswith("sha256:"):
+                  raise SystemExit(f"Release asset has no official SHA256 digest: {asset['name']}")
+              url = asset["browser_download_url"]
+              req = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+              with urllib.request.urlopen(req, timeout=180) as response:
+                  data = response.read()
+              actual = hashlib.sha256(data).hexdigest()
+              expected_digest = digest.split(":", 1)[1]
+              if actual != expected_digest:
+                  raise SystemExit(f"SHA256 mismatch for {asset['name']}")
+              (output / asset["name"]).write_bytes(data)
+              selected.append(asset["name"])
+              print(f"Verified {asset['name']}: sha256:{actual}")
+          (output / "selected-assets.json").write_text(json.dumps(selected))
+          PY
+          OPENRUNG_CLIENT_ASSET="$(python3 -c 'import json; print(json.load(open("/tmp/openrung-release/selected-assets.json"))[0])')"
+          OPENRUNG_LUCI_ASSET="$(python3 -c 'import json; print(json.load(open("/tmp/openrung-release/selected-assets.json"))[1])')"
           cd /tmp/openrung-release
-          cat > selected.sha256 <<'EOF'
-          f050ba681412bef6ad1539e1de3d45d1dc68278384c0e759a5d0cccd5acc5467  openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk
-          fe138533e125c0f5f18aeaa89fb2badeb59712f26d003137b8fa8436d93e028e  luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk
-          EOF
-          sha256sum -c selected.sha256
-          gzip -t openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk
-          gzip -t luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk
-          for spec in "openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk:/tmp/openrung-luci-root"; do
+          gzip -t "$OPENRUNG_CLIENT_ASSET"
+          gzip -t "$OPENRUNG_LUCI_ASSET"
+          for spec in "$OPENRUNG_CLIENT_ASSET:/tmp/openrung-client-root" "$OPENRUNG_LUCI_ASSET:/tmp/openrung-luci-root"; do
             asset="${spec%%:*}"
             destination="${spec#*:}"
             mkdir -p "$destination/ipk"
@@ -546,7 +585,7 @@ jobs:
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm
 
-          # 包装 Makefile / LuCI 元数据取自发布时对应的打包仓库提交。
+          # 包装 Makefile / LuCI 元数据取自 9.9.9.2 Release 标签对应的打包仓库提交。
           git init /tmp/openwrt-openrung
           git -C /tmp/openwrt-openrung remote add origin https://github.com/mengxianbo/openwrt-openrung.git
           git -C /tmp/openwrt-openrung fetch --depth 1 origin "$OPENRUNG_PACKAGE_COMMIT"
@@ -558,11 +597,9 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
 
-          # 客户端二进制与 LuCI 页面直接取自已发布并通过 SHA256 校验的正式 IPK。
+          # 客户端二进制与 LuCI 页面直接取自已发布并通过官方 SHA256 校验的 9.9.9.2 IPK。
           mkdir -p package/openrung-client/files
           install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-client.bin package/openrung-client/files/openrung-client.bin
-          # OpenRung package Makefile reads the prebuilt client from $(DL_DIR), not only package/files.
-          # Stage the same SHA256-verified Release binary at OpenWrt's default TOPDIR/dl path.
           mkdir -p dl
           install -m 0755 package/openrung-client/files/openrung-client.bin dl/openrung-client.bin
           test -s dl/openrung-client.bin
@@ -580,7 +617,7 @@ jobs:
           mkdir -p package/luci-app-openrung/luasrc/view/cbi
           install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm package/luci-app-openrung/luasrc/view/cbi/openrung_broker_domain.htm
 
-          # 将固件内生成的包版本标记为与正式 Release 完全一致，便于 opkg 核验。
+          # 固件内包版本与 Universal 9.9.9.2 正式 Release 保持一致。
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/openrung-client/Makefile
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/luci-app-openrung/Makefile
           grep -Fqx "PKG_VERSION:=$OPENRUNG_VERSION" package/openrung-client/Makefile
@@ -588,7 +625,7 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung Universal 9.9.9.1 x86_64 OPKG assets integrated; firmware package version: $OPENRUNG_VERSION-r1; release: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung Universal 9.9.9.2 x86_64 OPKG assets integrated; firmware package version: $OPENRUNG_VERSION-r1; release: $OPENRUNG_RELEASE_TAG"
           echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
