@@ -495,12 +495,12 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：固定使用 OpenWrt 24.10.8 x86_64 官方正式版 1.2.7+766。
-          # 1.2.7+766 标签对应的打包仓库提交固定为 24670e7f98d880b7e580b21d2c9f246e67b0213f。
-          # 固件目标保持 OpenWrt 24.10.8 x86_64；从 1.2.7+766 正式 IPK 提取客户端、IPv6 策略、
+          # OpenRung：默认使用 OpenRung Universal 9.9.9.1 正式 Release。
+          # Universal Release 基于 1.2.7+766 正式逻辑；固定 Release 标签对应源码提交，禁止跟随浮动分支。
+          # 固件目标保持 OpenWrt 24.10.8 x86_64；从 Universal x86_64 OPKG IPK 提取客户端、IPv6 策略、
           # PassWall guard、LuCI 控制器和 Broker 域名视图，不自行重编译或替换上游逻辑。
-          OPENRUNG_RELEASE_TAG="openrung-openwrt-24.10.8-x86_64-v1.2.7+766"
-          OPENRUNG_PACKAGE_COMMIT="24670e7f98d880b7e580b21d2c9f246e67b0213f"
+          OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.1"
+          OPENRUNG_PACKAGE_COMMIT="0f7cd0bdfd4140aec359b1c270bedb9aac44e148"
           OPENRUNG_UPSTREAM_COMMIT="embedded-in-release-ipk"
           OPENRUNG_VERSION="1.2.7+766"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
@@ -509,24 +509,24 @@ jobs:
           echo "OPENRUNG_UPSTREAM_COMMIT=$OPENRUNG_UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "OPENRUNG_VERSION=$OPENRUNG_VERSION" >> "$GITHUB_ENV"
 
-          # 下载 OpenWrt 24.10.8 x86_64 1.2.7+766 正式 Release 的客户端与 LuCI IPK。
+          # 下载 Universal 9.9.9.1 的 x86_64 OPKG 客户端与 LuCI IPK；固件包版本仍标记为 1.2.7+766-r1，保持生产版本兼容。
           # 使用 GitHub Release API 返回的资产 SHA256 digest 固定校验，确保下载内容与正式资产一致。
           mkdir -p /tmp/openrung-release /tmp/openrung-client-root /tmp/openrung-luci-root
           OPENRUNG_BASE="https://github.com/mengxianbo/openwrt-openrung/releases/download/$OPENRUNG_RELEASE_TAG"
-          for asset in openrung-client_x86_64.ipk luci-app-openrung_all.ipk; do
+          for asset in openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk; do
             curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
               "$OPENRUNG_BASE/$asset" -o "/tmp/openrung-release/$asset"
             test -s "/tmp/openrung-release/$asset"
           done
           cd /tmp/openrung-release
           cat > selected.sha256 <<'EOF'
-          86b66c3b9e75ef2dce3e22b655efc881801b28d1c8f0b9bf66f9256b00e39439  openrung-client_x86_64.ipk
-          5f65ad05af96b3fb4f77cb8944eccb0ef6c2949c38c2dfe11d32da2d1b4f8bfd  luci-app-openrung_all.ipk
+          f050ba681412bef6ad1539e1de3d45d1dc68278384c0e759a5d0cccd5acc5467  openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk
+          fe138533e125c0f5f18aeaa89fb2badeb59712f26d003137b8fa8436d93e028e  luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk
           EOF
           sha256sum -c selected.sha256
-          gzip -t openrung-client_x86_64.ipk
-          gzip -t luci-app-openrung_all.ipk
-          for spec in "openrung-client_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_all.ipk:/tmp/openrung-luci-root"; do
+          gzip -t openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk
+          gzip -t luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk
+          for spec in "openrung-client_9.9.9.1-r1_openwrt-opkg_x86_64.ipk:/tmp/openrung-client-root" "luci-app-openrung_9.9.9.1-r1_openwrt-opkg_all.ipk:/tmp/openrung-luci-root"; do
             asset="${spec%%:*}"
             destination="${spec#*:}"
             mkdir -p "$destination/ipk"
@@ -588,7 +588,7 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung official OpenWrt 24.10.8 x86_64 1.2.7+766 IPK integrated: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung Universal 9.9.9.1 x86_64 OPKG assets integrated; firmware package version: $OPENRUNG_VERSION-r1; release: $OPENRUNG_RELEASE_TAG"
           echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
