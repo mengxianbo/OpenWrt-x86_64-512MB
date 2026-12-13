@@ -499,7 +499,7 @@ jobs:
           # 通过 Release API 获取正式 x86_64 OPKG IPK 资产及官方 SHA256 digest，不跟随浮动分支。
           OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.2"
           OPENRUNG_VERSION="9.9.9.2"
-          OPENRUNG_PACKAGE_COMMIT="$(git ls-remote https://github.com/mengxianbo/openwrt-openrung.git "refs/tags/$OPENRUNG_RELEASE_TAG" "refs/tags/$OPENRUNG_RELEASE_TAG^{}" | awk '$2 ~ /\\^\\{\\}$/ {print $1; found=1; exit} {plain=$1} END {if (!found && plain) print plain}')"
+          OPENRUNG_PACKAGE_COMMIT="$(git ls-remote https://github.com/mengxianbo/openwrt-openrung.git "refs/tags/$OPENRUNG_RELEASE_TAG" "refs/tags/$OPENRUNG_RELEASE_TAG^{}" | awk 'END {print $1}')"
           test -n "$OPENRUNG_PACKAGE_COMMIT" || { echo "::error::无法解析 OpenRung 9.9.9.2 对应的源码标签"; exit 1; }
           OPENRUNG_UPSTREAM_COMMIT="embedded-in-release-ipk"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
