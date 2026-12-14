@@ -109,6 +109,12 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
+          # 仅替换 Argon 登录页本地背景图；不改主题 CSS、布局、颜色或登录组件。
+          mkdir -p package/luci-theme-argon/htdocs/luci-static/argon/background
+          install -m 0644 ../assets/argon-login-background.webp package/luci-theme-argon/htdocs/luci-static/argon/background/00-custom-login.webp
+          test -s package/luci-theme-argon/htdocs/luci-static/argon/background/00-custom-login.webp
+          echo "Custom Argon login background installed (1280x720 WebP)"
+
           # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
           mkdir -p package/base-files/files/www/luci-static/passwall/flags
