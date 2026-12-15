@@ -495,12 +495,12 @@ jobs:
           echo "PASSWALL_LUCI_COMMIT=$PASSWALL_LUCI_COMMIT" >> "$GITHUB_ENV"
           echo "PASSWALL_PACKAGES_COMMIT=$PASSWALL_PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          # OpenRung：只替换为 OpenRung Universal 9.9.9.3 正式 Release；其余固件组件与配置保持不变。
+          # OpenRung：只替换为 OpenRung Universal 9.9.9.5 正式 Release；其余固件组件与配置保持不变。
           # 通过 Release API 获取正式 x86_64 OPKG IPK 资产及官方 SHA256 digest，不跟随浮动分支。
-          OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.3"
-          OPENRUNG_VERSION="9.9.9.3"
+          OPENRUNG_RELEASE_TAG="openrung-universal-v9.9.9.5"
+          OPENRUNG_VERSION="9.9.9.5"
           OPENRUNG_PACKAGE_COMMIT="$(git ls-remote https://github.com/mengxianbo/openwrt-openrung.git "refs/tags/$OPENRUNG_RELEASE_TAG" "refs/tags/$OPENRUNG_RELEASE_TAG^{}" | awk 'END {print $1}')"
-          test -n "$OPENRUNG_PACKAGE_COMMIT" || { echo "::error::无法解析 OpenRung 9.9.9.3 对应的源码标签"; exit 1; }
+          test -n "$OPENRUNG_PACKAGE_COMMIT" || { echo "::error::无法解析 OpenRung 9.9.9.5 对应的源码标签"; exit 1; }
           OPENRUNG_UPSTREAM_COMMIT="embedded-in-release-ipk"
           echo "OPENRUNG_RELEASE_TAG=$OPENRUNG_RELEASE_TAG" >> "$GITHUB_ENV"
           echo "OPENRUNG_PACKAGE_COMMIT=$OPENRUNG_PACKAGE_COMMIT" >> "$GITHUB_ENV"
@@ -516,8 +516,8 @@ jobs:
           import urllib.request
           from pathlib import Path
 
-          tag = "openrung-universal-v9.9.9.3"
-          version = "9.9.9.3"
+          tag = "openrung-universal-v9.9.9.5"
+          version = "9.9.9.5"
           api = f"https://api.github.com/repos/mengxianbo/openwrt-openrung/releases/tags/{tag}"
           request = urllib.request.Request(api, headers={
               "Accept": "application/vnd.github+json",
@@ -528,8 +528,8 @@ jobs:
 
           assets = release.get("assets", [])
           expected = [
-              ("openrung-client", "_openwrt-opkg_x86_64.ipk"),
-              ("luci-app-openrung", "_openwrt-opkg_all.ipk"),
+              ("openrung-client", "-r1_openwrt-opkg_x86_64.ipk"),
+              ("luci-app-openrung", "-r1_openwrt-opkg_all.ipk"),
           ]
           output = Path("/tmp/openrung-release")
           selected = []
@@ -585,7 +585,7 @@ jobs:
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/model/cbi/openrung/main.lua
           test -s /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm
 
-          # 包装 Makefile / LuCI 元数据取自 9.9.9.3 Release 标签对应的打包仓库提交。
+          # 包装 Makefile / LuCI 元数据取自 9.9.9.5 Release 标签对应的打包仓库提交。
           git init /tmp/openwrt-openrung
           git -C /tmp/openwrt-openrung remote add origin https://github.com/mengxianbo/openwrt-openrung.git
           git -C /tmp/openwrt-openrung fetch --depth 1 origin "$OPENRUNG_PACKAGE_COMMIT"
@@ -597,7 +597,7 @@ jobs:
           cp -a /tmp/openwrt-openrung/package/openrung-client/. package/openrung-client/
           cp -a /tmp/openwrt-openrung/package/luci-app-openrung/. package/luci-app-openrung/
 
-          # 客户端二进制与 LuCI 页面直接取自已发布并通过官方 SHA256 校验的 9.9.9.3 IPK。
+          # 客户端二进制与 LuCI 页面直接取自已发布并通过官方 SHA256 校验的 9.9.9.5 IPK。
           mkdir -p package/openrung-client/files
           install -m 0755 /tmp/openrung-client-root/usr/libexec/openrung-client.bin package/openrung-client/files/openrung-client.bin
           mkdir -p dl
@@ -617,7 +617,7 @@ jobs:
           mkdir -p package/luci-app-openrung/luasrc/view/cbi
           install -m 0644 /tmp/openrung-luci-root/usr/lib/lua/luci/view/cbi/openrung_broker_domain.htm package/luci-app-openrung/luasrc/view/cbi/openrung_broker_domain.htm
 
-          # 固件内包版本与 Universal 9.9.9.3 正式 Release 保持一致。
+          # 固件内包版本与 Universal 9.9.9.5 正式 Release 保持一致。
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/openrung-client/Makefile
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$OPENRUNG_VERSION/" package/luci-app-openrung/Makefile
           grep -Fqx "PKG_VERSION:=$OPENRUNG_VERSION" package/openrung-client/Makefile
@@ -625,7 +625,7 @@ jobs:
           test -s package/openrung-client/files/openrung-client.bin
           test -s package/luci-app-openrung/controller.lua
           test -s package/luci-app-openrung/openrung.lua
-          echo "OpenRung Universal 9.9.9.3 x86_64 OPKG assets integrated; firmware package version: $OPENRUNG_VERSION-r1; release: $OPENRUNG_RELEASE_TAG"
+          echo "OpenRung Universal 9.9.9.5 x86_64 OPKG assets integrated; firmware package version: $OPENRUNG_VERSION-r1; release: $OPENRUNG_RELEASE_TAG"
           echo "OpenRung package source commit: $OPENRUNG_PACKAGE_COMMIT"
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
