@@ -54,7 +54,7 @@ jobs:
             g++-multilib gettext git libncurses-dev libssl-dev \
             python3 python3-setuptools rsync swig unzip zlib1g-dev \
             file wget curl ccache xsltproc libelf-dev device-tree-compiler \
-            ecj fastjar java-propose-classpath
+            ecj fastjar java-propose-classpath squashfs-tools e2fsprogs util-linux
           sudo timedatectl set-timezone UTC
 
       - name: 安装 Go 构建环境
@@ -1098,6 +1098,88 @@ jobs:
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
           test -n "$(find release -maxdepth 1 -type f -name '*.img.gz' -print -quit)"
+
+          # 必须检查最终交付的 combined.img.gz 本体：解压磁盘镜像、按分区表提取真实 rootfs，
+          # 再从 rootfs 中取出登录背景；不能用源码、IPK 或 manifest 结果代替最终镜像验收。
+          FINAL_IMAGE="$(find release -maxdepth 1 -type f -name '*combined*.img.gz' -print -quit)"
+          test -n "$FINAL_IMAGE" || { echo "::error::缺少 combined.img.gz，无法验收最终登录背景"; exit 1; }
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          gzip -dc "$FINAL_IMAGE" > "$VERIFY_DIR/combined.img"
+          sfdisk --json "$VERIFY_DIR/combined.img" > "$VERIFY_DIR/partition-table.json"
+
+          python3 - "$VERIFY_DIR/combined.img" "$VERIFY_DIR/partition-table.json" "$VERIFY_DIR/final-bg1.webp" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          image, table_json, output = sys.argv[1:]
+          table = json.loads(Path(table_json).read_text())["partitiontable"]
+          sector_size = int(table.get("sectorsize", 512))
+          partitions = table.get("partitions", [])
+          if not partitions:
+              raise SystemExit("最终 combined 镜像没有可识别的分区")
+
+          found = False
+          for index, part in enumerate(partitions, 1):
+              start = int(part["start"])
+              size = int(part["size"])
+              partition_file = f"{output}.partition-{index}"
+              with open(partition_file, "wb") as dst:
+                  subprocess.run(
+                      ["dd", f"if={image}", f"of={partition_file}",
+                       f"bs={sector_size}", f"skip={start}", f"count={size}",
+                       "iflag=fullblock", "status=none"],
+                      check=True
+                  )
+              probe = subprocess.run(
+                  ["blkid", "-p", "-o", "value", "-s", "TYPE", partition_file],
+                  text=True, capture_output=True
+              )
+              fs_type = probe.stdout.strip()
+              print(f"Partition {index}: start={start} size={size} fs={fs_type or 'unknown'}")
+              if fs_type == "squashfs":
+                  result = subprocess.run(
+                      ["unsquashfs", "-cat", partition_file,
+                       "www/luci-static/argon/img/bg1.webp"],
+                      stdout=open(output, "wb"), stderr=subprocess.PIPE
+                  )
+                  if result.returncode == 0 and os.path.getsize(output) > 0:
+                      found = True
+                      break
+              elif fs_type == "ext4":
+                  result = subprocess.run(
+                      ["debugfs", "-R",
+                       f"dump -p /www/luci-static/argon/img/bg1.webp {output}",
+                       partition_file],
+                      text=True, capture_output=True
+                  )
+                  if result.returncode == 0 and os.path.isfile(output) and os.path.getsize(output) > 0:
+                      found = True
+                      break
+              try:
+                  os.remove(output)
+              except FileNotFoundError:
+                  pass
+          if not found:
+              raise SystemExit("未能从最终 combined 镜像的 rootfs 分区提取登录背景 bg1.webp")
+          PY
+
+          cmp -s assets/argon-login-background.webp "$VERIFY_DIR/final-bg1.webp" || {
+            echo "::error::最终固件镜像中的登录背景与用户提供的原图字节不一致"
+            exit 1
+          }
+          FINAL_BG_SHA256="$(sha256sum "$VERIFY_DIR/final-bg1.webp" | awk '{print $1}')"
+          SOURCE_BG_SHA256="$(sha256sum assets/argon-login-background.webp | awk '{print $1}')"
+          test "$FINAL_BG_SHA256" = "$SOURCE_BG_SHA256" || {
+            echo "::error::最终固件 bg1.webp SHA256 与用户原图不一致"
+            exit 1
+          }
+          echo "FINAL FIRMWARE LOGIN BACKGROUND VERIFIED: SHA256=$FINAL_BG_SHA256"
+          echo "Final firmware bg1.webp is byte-for-byte identical to assets/argon-login-background.webp"
+
 
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
