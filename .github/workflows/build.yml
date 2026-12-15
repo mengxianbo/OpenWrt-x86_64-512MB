@@ -1057,6 +1057,41 @@ jobs:
           fi
           make -j$(nproc) || make -j1 V=s
 
+          # 自动修复最终 rootfs staging 输入：若 Argon 背景在打包前被覆盖/回退，
+          # 以仓库原图逐字节覆盖，并强制重新生成 x86_64 combined 镜像。
+          mapfile -d '' -t ROOTFS_BG_CANDIDATES < <(
+            find build_dir -type f -path '*/root-*/www/luci-static/argon/img/bg1.webp' -print0
+          )
+          if [ "${#ROOTFS_BG_CANDIDATES[@]}" -ne 1 ]; then
+            echo "::error::无法唯一定位最终 rootfs staging 中的 Argon bg1.webp，拒绝猜测路径"
+            printf '候选文件：%s\\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
+            find build_dir -type f -path '*/www/luci-static/argon/img/bg1.webp' -print || true
+            exit 1
+          fi
+          ROOTFS_BG="${ROOTFS_BG_CANDIDATES[0]}"
+          echo "Final rootfs staging background: $ROOTFS_BG"
+          install -m 0644 "$GITHUB_WORKSPACE/assets/argon-login-background.webp" "$ROOTFS_BG"
+          cmp -s "$GITHUB_WORKSPACE/assets/argon-login-background.webp" "$ROOTFS_BG" || {
+            echo "::error::rootfs staging 背景图自动替换后仍不一致"
+            exit 1
+          }
+          ROOTFS_BG_SHA256="$(sha256sum "$ROOTFS_BG" | awk '{print $1}')"
+          SOURCE_BG_SHA256="$(sha256sum "$GITHUB_WORKSPACE/assets/argon-login-background.webp" | awk '{print $1}')"
+          test "$ROOTFS_BG_SHA256" = "$SOURCE_BG_SHA256" || {
+            echo "::error::rootfs staging 背景图 SHA256 不一致"
+            exit 1
+          }
+          echo "ROOTFS STAGING BG1 REPAIRED/VERIFIED: $ROOTFS_BG_SHA256"
+
+          # 删除旧 combined 镜像，避免将修复前生成的镜像误当作新结果。
+          rm -f bin/targets/x86/64/*combined*.img.gz
+          make -j1 target/install V=s
+          test -n "$(find bin/targets/x86/64 -maxdepth 1 -type f -name '*combined*.img.gz' -print -quit)" || {
+            echo "::error::rootfs 修复后未能重新生成 combined 固件镜像"
+            exit 1
+          }
+          echo "Combined firmware regenerated from repaired rootfs staging tree"
+
           # 检查真正生成并供固件安装的 Argon IPK 内容，不能只检查源码目录或 manifest。
           ARGON_IPK="$(find bin/packages -type f -name 'luci-theme-argon_*.ipk' -print -quit)"
           test -n "$ARGON_IPK" || { echo "::error::未生成 luci-theme-argon IPK，无法验证最终登录背景"; exit 1; }
