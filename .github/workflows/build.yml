@@ -1119,6 +1119,43 @@ jobs:
       - name: 整理固件与校验文件
         run: |
           set -euxo pipefail
+          cd openwrt
+
+          # 整理交付文件前再次强制修复最终 rootfs staging，确保交付镜像使用用户提供的原图。
+          ARGON_LOGIN_BG_SOURCE="../assets/argon-login-background.webp"
+          test -s "$ARGON_LOGIN_BG_SOURCE" || { echo "::error::指定登录背景源文件不存在"; exit 1; }
+          mapfile -d '' -t ROOTFS_BG_CANDIDATES < <(
+            find build_dir -type f -path '*/root-*/www/luci-static/argon/img/bg1.webp' -print0
+          )
+          if [ "${#ROOTFS_BG_CANDIDATES[@]}" -ne 1 ]; then
+            echo "::error::整理阶段无法唯一定位最终 rootfs staging 的 Argon bg1.webp"
+            printf '候选文件：%s\\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
+            exit 1
+          fi
+          ROOTFS_BG="${ROOTFS_BG_CANDIDATES[0]}"
+          install -m 0644 "$ARGON_LOGIN_BG_SOURCE" "$ROOTFS_BG"
+          test "$(stat -c '%a' "$ROOTFS_BG")" = "644"
+          cmp -s "$ARGON_LOGIN_BG_SOURCE" "$ROOTFS_BG" || {
+            echo "::error::整理阶段 rootfs staging 背景图替换失败"
+            exit 1
+          }
+          ROOTFS_BG_SHA256="$(sha256sum "$ROOTFS_BG" | awk '{print $1}')"
+          SOURCE_BG_SHA256="$(sha256sum "$ARGON_LOGIN_BG_SOURCE" | awk '{print $1}')"
+          test "$ROOTFS_BG_SHA256" = "$SOURCE_BG_SHA256" || {
+            echo "::error::整理阶段 rootfs staging 背景图 SHA256 不一致"
+            exit 1
+          }
+          echo "PACKAGING STAGE ROOTFS BG1 REPAIRED: $ROOTFS_BG_SHA256"
+
+          # 删除并重新生成 combined 镜像，避免整理阶段继续使用修复前的旧镜像。
+          rm -f bin/targets/x86/64/*combined*.img.gz
+          make -j1 target/install V=s
+          test -n "$(find bin/targets/x86/64 -maxdepth 1 -type f -name '*combined*.img.gz' -print -quit)" || {
+            echo "::error::整理阶段修复后未能重新生成 combined 固件镜像"
+            exit 1
+          }
+
+          cd ..
           mkdir -p release
           find openwrt/bin/targets/x86/64 -maxdepth 1 -type f \
             \( -name '*combined*.img.gz' -o -name '*rootfs*.tar.gz' \
