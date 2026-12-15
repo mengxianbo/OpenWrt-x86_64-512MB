@@ -416,7 +416,7 @@ jobs:
           html = view.read_text()
           if 'id="passwall-outboard-status"' in html:
               import re
-              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
+              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\n', html, count=1, flags=re.S)
               view.write_text(html)
 
           footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
@@ -475,7 +475,7 @@ jobs:
           </script>
           """
           if 'id="passwall-outboard-status"' not in template:
-              template = template.replace(marker, widget + "\\n" + marker, 1)
+              template = template.replace(marker, widget + "\n" + marker, 1)
               footer.write_text(template)
 
           # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
@@ -1064,7 +1064,7 @@ jobs:
           )
           if [ "${#ROOTFS_BG_CANDIDATES[@]}" -ne 1 ]; then
             echo "::error::无法唯一定位最终 rootfs staging 中的 Argon bg1.webp，拒绝猜测路径"
-            printf '候选文件：%s\\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
+            printf '候选文件：%s\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
             find build_dir -type f -path '*/www/luci-static/argon/img/bg1.webp' -print || true
             exit 1
           fi
@@ -1111,12 +1111,12 @@ jobs:
           raw = package.read_bytes()
           data_archive = None
 
-          if raw.startswith(b"!<arch>\\n"):
+          if raw.startswith(b"!<arch>\n"):
               # Debian/ar 容器：逐个读取成员，避免依赖外部 ar 对 IPK 格式的假设。
               offset = 8
               while offset + 60 <= len(raw):
                   header = raw[offset:offset + 60]
-                  if header[58:60] != b"`\\n":
+                  if header[58:60] != b"`\n":
                       raise SystemExit("IPK ar 容器成员头损坏")
                   name = header[:16].decode("ascii", "replace").strip().rstrip("/")
                   size = int(header[48:58].decode("ascii").strip())
@@ -1184,7 +1184,7 @@ jobs:
           )
           if [ "${#ROOTFS_BG_CANDIDATES[@]}" -ne 1 ]; then
             echo "::error::整理阶段无法唯一定位最终 rootfs staging 的 Argon bg1.webp"
-            printf '候选文件：%s\\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
+            printf '候选文件：%s\n' "${ROOTFS_BG_CANDIDATES[@]:-<none>}"
             exit 1
           fi
           ROOTFS_BG="${ROOTFS_BG_CANDIDATES[0]}"
