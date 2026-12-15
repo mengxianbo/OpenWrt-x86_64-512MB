@@ -18,7 +18,7 @@ on:
         required: true
         default: true
   push:
-    branches: [main]
+    branches: [main, build221-openrung-9.9.9.5]
     paths:
       - ".github/workflows/**"
       - "config/**"
