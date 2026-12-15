@@ -16,6 +16,7 @@
 
 - 默认使用 Argon 主题（固定上游 v3.1.0，适配 OpenWrt 24.10.8），采用接近 iStoreOS 的卡片式管理界面。
 - 首次启动自动设置 LuCI 语言为简体中文（`zh_cn`），并默认启用 Argon；内置 LuCI 基础中文包及可用插件中文包。
+- 登录背景使用仓库内 `assets/argon-login-background.webp` 原图，构建时覆盖 Argon 原生 `img/bg1.webp`，保持 WebP 格式与原文件路径，权限固定为 `0644`；不修改 CSS、登录组件、主题布局或其他主题资源。
 
 ## 内置插件
 
@@ -23,7 +24,7 @@
 |---|---|
 | Passwall | 固定上游 `25.4.1`；节点列表默认显示服务器地址、DNS 解析 IP 和端口 |
 | Turbo ACC | Flow Offload 软件流量分载 + BBR；不启用需替换 firewall4/nftables 的 Shortcut-FE / FULLCONE |
-| OpenRung | Universal 1.2.6 正式版（2026-12-09 刷新的是 ARM 资产；x86_64 使用该正式版原有 IPK，打包仓库提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`）；固定 SOCKS5 `127.0.0.1:44025`，客户端与 LuCI 包按 GitHub Release API 资产 SHA256 digest 固定校验后集成；SO_MARK 为 `0x4f52`，保留 PassWall 隔离逻辑 |
+| OpenRung | Universal 9.9.9.5 官方正式版（`openrung-universal-v9.9.9.5`）；固件使用 x86_64 opkg/IPK 客户端与 all 架构 LuCI IPK，按官方 Release API SHA256 digest 校验后集成；固定 SOCKS5 `127.0.0.1:44025`、SO_MARK `0x4f52`，保留现有 PassWall 隔离与防回环生产逻辑 |
 | Lucky | 动态域名、端口转发与反向代理（替代原 DDNS-GO） |
 | QuickFile | Web 文件管理器 |
 | Watchcat | 网络连通性监测与自动恢复 |
@@ -56,7 +57,7 @@
 2. 选择 **编译 OpenWrt x86_64 512MB**。
 3. 点击 **Run workflow**。
 4. 等待任务完成。
-5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.4 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.4`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 1.2.6 正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)：2026-12-09 更新主要刷新 ARM 资产，x86_64 继续使用该 Universal 正式版已有 IPK；对应打包仓库提交 `e23bf7465dbdcc65de5ab6c0685a08aff5f5d3dc`。构建时下载 x86_64 客户端 IPK 与 LuCI all 架构 IPK，按 GitHub Release API 提供的资产 SHA256 digest 固定校验后提取文件纳入固件（不依赖该 Release 中存在错误条目的 `SHA256SUMS`）；不会误用旧的 `1.2.6+515` 专版 IPK。Universal 发布资产标注的 x86_64 IPK 构建基线为 OpenWrt 24.10.3，本工作流仅复用其中用户态客户端和 LuCI 文件，不复用内核模块。
+5. 固件成功后打开 **Releases** 下载固件、插件 IPK 和 SHA256 校验文件。WARP-MASQUE 2.3.4 已作为固件内置软件包构建（源码固定到正式 Tag `v2.3.4`），首次使用需在 LuCI「服务 → WARP MASQUE」页面主动完成设备注册。OpenRung 固定使用 [Universal 9.9.9.5 官方正式 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v9.9.9.5)。构建时从该 Release 下载 x86_64 opkg/IPK 客户端与 all 架构 LuCI IPK，逐个校验 GitHub Release API 提供的 SHA256 digest，再提取官方发布包中的客户端二进制、LuCI 页面及服务脚本；打包仓库元数据也固定到同名正式标签。构建不会跟随浮动分支或误用旧版本资产。
 
 也支持向 main 分支推送工作流、配置或脚本变更后自动触发编译。 独立 OpenRung IPK 工作流的自动推送构建也仅限 main；其他分支只可手动触发，不会因暂存修改自动编译。
 
@@ -79,11 +80,11 @@ Argon 全局页脚固定显示 Passwall 当前代理的真实出口公网 IP、�
 ## 固件内置版本
 
 - OpenWrt：24.10.8 x86_64
-- OpenRung：Universal 1.2.6（SOCKS5 `127.0.0.1:44025`）
+- OpenRung：Universal 9.9.9.5（SOCKS5 `127.0.0.1:44025`，SO_MARK `0x4f52`）
 - WARP-MASQUE：2.3.4（SOCKS5 `127.0.0.1:32500`，无 HTTP CONNECT）
 - Nginx：LuCI location 显式 include `restrict_locally`，允许所有 IPv4 / IPv6 来源地址
 
-WARP-MASQUE 官方独立安装包与校验文件见 [v2.3.4 Release](https://github.com/mengxianbo/WARP-MASQUE/releases/tag/v2.3.4)。OpenRung 官方通用版安装包与校验文件见 [Universal 1.2.6 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v1.2.6)。
+WARP-MASQUE 官方独立安装包与校验文件见 [v2.3.4 Release](https://github.com/mengxianbo/WARP-MASQUE/releases/tag/v2.3.4)。OpenRung 官方通用版安装包与校验文件见 [Universal 9.9.9.5 Release](https://github.com/mengxianbo/openwrt-openrung/releases/tag/openrung-universal-v9.9.9.5)。
 
 ## 512MB 空间说明
 
