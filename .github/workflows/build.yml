@@ -109,13 +109,7 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
-          # 直接覆盖 Argon 3.1.0 原有登录背景文件 bg1.webp。
-          # 保留原路径和文件名，不新增主题资源、不修改 CSS、布局或登录组件。
-          ARGON_LOGIN_BG="package/luci-theme-argon/htdocs/luci-static/argon/img/bg1.webp"
-          test -s "$ARGON_LOGIN_BG" || { echo "::error::未找到 Argon 原始登录背景 bg1.webp"; exit 1; }
-          install -m 0644 ../assets/argon-login-background.webp "$ARGON_LOGIN_BG"
-          test -s "$ARGON_LOGIN_BG"
-          echo "Argon original login background replaced: $ARGON_LOGIN_BG"
+          # 背景图替换延后到 feeds install 完成后，确保覆盖的是最终参与构建的主题源码。
 
           # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
@@ -132,6 +126,18 @@ jobs:
           done
           rm -rf feeds/luci/applications/luci-app-passwall
           ./scripts/feeds install -a
+
+          # 必须在所有 feeds 安装/链接操作完成后，覆盖最终参与编译的 Argon 源码。
+          # 仅替换登录背景图；不修改 CSS、布局、颜色、登录框或其他主题资源。
+          ARGON_LOGIN_BG="package/luci-theme-argon/htdocs/luci-static/argon/img/bg1.webp"
+          ARGON_LOGIN_BG_SOURCE="../assets/argon-login-background.webp"
+          test -s "$ARGON_LOGIN_BG" || { echo "::error::最终 Argon 源码目录缺少 bg1.webp"; exit 1; }
+          test -s "$ARGON_LOGIN_BG_SOURCE" || { echo "::error::指定登录背景源文件不存在"; exit 1; }
+          install -m 0644 "$ARGON_LOGIN_BG_SOURCE" "$ARGON_LOGIN_BG"
+          cmp -s "$ARGON_LOGIN_BG_SOURCE" "$ARGON_LOGIN_BG" || { echo "::error::Argon 源码背景图覆盖校验失败"; exit 1; }
+          ARGON_LOGIN_BG_SHA256="$(sha256sum "$ARGON_LOGIN_BG_SOURCE" | awk '{print $1}')"
+          echo "ARGON_LOGIN_BG_SHA256=$ARGON_LOGIN_BG_SHA256" >> "$GITHUB_ENV"
+          echo "Argon final source background verified: $ARGON_LOGIN_BG ($ARGON_LOGIN_BG_SHA256)"
 
           # 从 feed 和安装链接中彻底移除 AdGuardHome，避免被依赖或后续配置误选。
           rm -rf package/feeds/kenzo/luci-app-adguardhome package/feeds/kenzo/adguardhome \
@@ -1049,6 +1055,30 @@ jobs:
             make clean
           fi
           make -j$(nproc) || make -j1 V=s
+
+          # 检查真正生成并供固件安装的 Argon IPK 内容，不能只检查源码目录或 manifest。
+          ARGON_IPK="$(find bin/packages -type f -name 'luci-theme-argon_*.ipk' -print -quit)"
+          test -n "$ARGON_IPK" || { echo "::error::未生成 luci-theme-argon IPK，无法验证最终登录背景"; exit 1; }
+          VERIFY_DIR="$(mktemp -d)"
+          (
+            cd "$VERIFY_DIR"
+            ar x "$GITHUB_WORKSPACE/openwrt/$ARGON_IPK"
+            DATA_ARCHIVE="$(find . -maxdepth 1 -type f -name 'data.tar.*' -print -quit)"
+            test -n "$DATA_ARCHIVE" || { echo "::error::Argon IPK 缺少 data.tar.*"; exit 1; }
+            tar -xOf "$DATA_ARCHIVE" ./www/luci-static/argon/img/bg1.webp > packaged-bg1.webp 2>/dev/null ||
+              tar -xOf "$DATA_ARCHIVE" www/luci-static/argon/img/bg1.webp > packaged-bg1.webp
+            cmp -s "$GITHUB_WORKSPACE/assets/argon-login-background.webp" packaged-bg1.webp || {
+              echo "::error::Argon IPK 中的 bg1.webp 与指定背景图不一致"
+              exit 1
+            }
+            PACKAGED_SHA256="$(sha256sum packaged-bg1.webp | awk '{print $1}')"
+            test "$PACKAGED_SHA256" = "$ARGON_LOGIN_BG_SHA256" || {
+              echo "::error::Argon IPK 背景图 SHA256 不匹配"
+              exit 1
+            }
+            echo "Argon IPK login background verified: $PACKAGED_SHA256"
+          )
+          rm -rf "$VERIFY_DIR"
 
       - name: 整理固件与校验文件
         run: |
