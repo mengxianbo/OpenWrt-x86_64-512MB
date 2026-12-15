@@ -1096,25 +1096,80 @@ jobs:
           ARGON_IPK="$(find bin/packages -type f -name 'luci-theme-argon_*.ipk' -print -quit)"
           test -n "$ARGON_IPK" || { echo "::error::未生成 luci-theme-argon IPK，无法验证最终登录背景"; exit 1; }
           VERIFY_DIR="$(mktemp -d)"
-          (
-            cd "$VERIFY_DIR"
-            ar x "$GITHUB_WORKSPACE/openwrt/$ARGON_IPK"
-            DATA_ARCHIVE="$(find . -maxdepth 1 -type f -name 'data.tar.*' -print -quit)"
-            test -n "$DATA_ARCHIVE" || { echo "::error::Argon IPK 缺少 data.tar.*"; exit 1; }
-            tar -xOf "$DATA_ARCHIVE" ./www/luci-static/argon/img/bg1.webp > packaged-bg1.webp 2>/dev/null ||
-              tar -xOf "$DATA_ARCHIVE" www/luci-static/argon/img/bg1.webp > packaged-bg1.webp
-            cmp -s "$GITHUB_WORKSPACE/assets/argon-login-background.webp" packaged-bg1.webp || {
-              echo "::error::Argon IPK 中的 bg1.webp 与指定背景图不一致"
-              exit 1
-            }
-            PACKAGED_SHA256="$(sha256sum packaged-bg1.webp | awk '{print $1}')"
-            test "$PACKAGED_SHA256" = "$ARGON_LOGIN_BG_SHA256" || {
-              echo "::error::Argon IPK 背景图 SHA256 不匹配"
-              exit 1
-            }
-            echo "Argon IPK login background verified: $PACKAGED_SHA256"
-          )
-          rm -rf "$VERIFY_DIR"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          # 不假设 IPK 必须是 GNU ar 格式。不同 opkg 打包器可能生成 ar 或 tar 容器；
+          # Python 根据文件签名识别外层容器，再从 data.tar.* 中提取真实主题资源。
+          python3 - "$GITHUB_WORKSPACE/openwrt/$ARGON_IPK" \
+            "$GITHUB_WORKSPACE/assets/argon-login-background.webp" \
+            "$VERIFY_DIR/packaged-bg1.webp" <<'PY'
+          import io
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          package, source, output = map(Path, sys.argv[1:])
+          raw = package.read_bytes()
+          data_archive = None
+
+          if raw.startswith(b"!<arch>\\n"):
+              # Debian/ar 容器：逐个读取成员，避免依赖外部 ar 对 IPK 格式的假设。
+              offset = 8
+              while offset + 60 <= len(raw):
+                  header = raw[offset:offset + 60]
+                  if header[58:60] != b"`\\n":
+                      raise SystemExit("IPK ar 容器成员头损坏")
+                  name = header[:16].decode("ascii", "replace").strip().rstrip("/")
+                  size = int(header[48:58].decode("ascii").strip())
+                  start = offset + 60
+                  member = raw[start:start + size]
+                  if len(member) != size:
+                      raise SystemExit("IPK ar 容器成员长度不完整")
+                  if name.startswith("data.tar"):
+                      data_archive = member
+                      break
+                  offset = start + size + (size & 1)
+          else:
+              # tar 容器（含 gzip/xz/zstd 等 tarfile 可识别的压缩格式）。
+              try:
+                  with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as outer:
+                      member = next((m for m in outer.getmembers()
+                                     if Path(m.name).name.startswith("data.tar")), None)
+                      if member is not None:
+                          stream = outer.extractfile(member)
+                          data_archive = stream.read() if stream else None
+              except tarfile.TarError:
+                  pass
+
+          if not data_archive:
+              raise SystemExit(f"无法识别 IPK 容器或找不到 data.tar.*：{package}")
+
+          try:
+              with tarfile.open(fileobj=io.BytesIO(data_archive), mode="r:*") as inner:
+                  target = next((m for m in inner.getmembers()
+                                 if m.name.lstrip("./") == "www/luci-static/argon/img/bg1.webp"), None)
+                  if target is None:
+                      raise SystemExit("Argon IPK 的 data.tar.* 中缺少 bg1.webp")
+                  stream = inner.extractfile(target)
+                  if stream is None:
+                      raise SystemExit("Argon IPK 中的 bg1.webp 无法读取")
+                  output.write_bytes(stream.read())
+          except tarfile.TarError as exc:
+              raise SystemExit(f"Argon IPK data.tar.* 无法解包：{exc}")
+
+          if output.stat().st_size == 0:
+              raise SystemExit("Argon IPK 中提取出的 bg1.webp 为空")
+          print(f"Detected IPK container and extracted {output.stat().st_size} bytes")
+          PY
+          cmp -s "$GITHUB_WORKSPACE/assets/argon-login-background.webp" "$VERIFY_DIR/packaged-bg1.webp" || {
+            echo "::error::Argon IPK 中的 bg1.webp 与指定背景图不一致"
+            exit 1
+          }
+          PACKAGED_SHA256="$(sha256sum "$VERIFY_DIR/packaged-bg1.webp" | awk '{print $1}')"
+          test "$PACKAGED_SHA256" = "$ARGON_LOGIN_BG_SHA256" || {
+            echo "::error::Argon IPK 背景图 SHA256 不匹配"
+            exit 1
+          }
+          echo "Argon IPK login background verified: $PACKAGED_SHA256"
 
       - name: 整理固件与校验文件
         run: |
