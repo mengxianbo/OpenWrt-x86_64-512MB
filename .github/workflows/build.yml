@@ -645,13 +645,14 @@ jobs:
           echo "OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT"
           file package/openrung-client/files/openrung-client.bin
 
-          # 集成 WARP-MASQUE v2.3.4 正式版；保留 SOCKS5-only、IPv6 SO_MARK 与 PassWall 隔离实现。
-          WARP_MASQUE_TAG="v2.3.4"
+          # 集成 WARP-MASQUE 3.0.1 Universal 正式版；本固件按 x86_64 / opkg 原生构建 IPK。
+          # 保留上游 SOCKS5-only、SO_MARK fail-closed 与 PassWall 防回环生产逻辑。
+          WARP_MASQUE_TAG="v3.0.1"
           git clone --depth 1 --branch "$WARP_MASQUE_TAG" https://github.com/mengxianbo/WARP-MASQUE.git /tmp/WARP-MASQUE
           WARP_MASQUE_COMMIT="$(git -C /tmp/WARP-MASQUE rev-parse HEAD)"
           git clone --depth 1 --branch v1.5.0 https://github.com/Diniboy1123/usque.git /tmp/usque
 
-          # 使用 v2.3.4 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
+          # 使用 v3.0.1 自带的固定补丁：外层 QUIC/TCP 与 IPv6 UDP/DNS 均应用 SO_MARK，
           # 并在隧道运行期间验证 IPv4/IPv6 WAN 路由；先运行标记套接字测试再构建正式二进制。
           python3 /tmp/WARP-MASQUE/scripts/apply-usque-somark.py /tmp/usque
           (cd /tmp/usque && sudo -E env PATH="$PATH" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
@@ -693,6 +694,53 @@ jobs:
           install -m 0644 /tmp/WARP-MASQUE/openwrt/apk/Makefile package/warp-masque/Makefile
           echo "WARP_MASQUE_TAG=$WARP_MASQUE_TAG" >> "$GITHUB_ENV"
           echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
+          grep -Fqx 'PKG_VERSION:=3.0.1' package/warp-masque/Makefile || {
+            echo "::error::WARP-MASQUE source tag is not package version 3.0.1"
+            exit 1
+          }
+
+          # 集成个人私有项目 Cloudflare Tunnel v0.2.0。
+          # x86_64 固件使用官方 cloudflared Linux amd64 二进制，下载后校验官方 SHA256。
+          CLOUDFLARE_TUNNEL_TAG="v0.2.0"
+          git clone --depth 1 --branch "$CLOUDFLARE_TUNNEL_TAG" \
+            https://github.com/mengxianbo/Cloudflare-Tunnel.git /tmp/Cloudflare-Tunnel
+          CLOUDFLARE_TUNNEL_COMMIT="$(git -C /tmp/Cloudflare-Tunnel rev-parse HEAD)"
+          CLOUDFLARED_VERSION="2026.12.1"
+          CLOUDFLARED_ASSET="cloudflared-linux-amd64"
+          CLOUDFLARED_SHA256="0b11d07d65a43a66da5f9a883a8defe8aa5da0d69b4cfcf461601cd32cbf7657"
+
+          mkdir -p /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin
+          curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
+            "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/$CLOUDFLARED_ASSET" \
+            -o /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
+          echo "$CLOUDFLARED_SHA256  /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared" | sha256sum -c -
+          chmod 0755 /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
+          file /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
+          readelf -h /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared | grep -E 'Machine:.*(Advanced Micro Devices X86-64|X86-64)'
+
+          # feeds/packages 可能自带同名 cloudflared 源码包；移除冲突项，采用用户 v0.2.0 的官方二进制封装。
+          rm -rf feeds/packages/net/cloudflared package/feeds/packages/cloudflared package/cloudflared
+          cp -a /tmp/Cloudflare-Tunnel/cloudflared package/cloudflared
+          rm -rf package/luci-app-cloudflare-tunnel package/feeds/luci/luci-app-cloudflare-tunnel
+          cp -a /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel package/luci-app-cloudflare-tunnel
+
+          grep -Fqx "PKG_VERSION:=$CLOUDFLARED_VERSION" package/cloudflared/Makefile || {
+            echo "::error::Cloudflare Tunnel cloudflared Makefile version mismatch"
+            exit 1
+          }
+          grep -Fqx 'PKG_VERSION:=0.2.0' package/luci-app-cloudflare-tunnel/Makefile || {
+            echo "::error::Cloudflare Tunnel LuCI package is not v0.2.0"
+            exit 1
+          }
+          test -x package/cloudflared/files/usr/bin/cloudflared
+          test -s package/luci-app-cloudflare-tunnel/luasrc/controller/cloudflare_tunnel.lua
+          test -s package/luci-app-cloudflare-tunnel/root/etc/init.d/cloudflare-tunnel
+
+          echo "CLOUDFLARE_TUNNEL_TAG=$CLOUDFLARE_TUNNEL_TAG" >> "$GITHUB_ENV"
+          echo "CLOUDFLARE_TUNNEL_COMMIT=$CLOUDFLARE_TUNNEL_COMMIT" >> "$GITHUB_ENV"
+          echo "CLOUDFLARED_VERSION=$CLOUDFLARED_VERSION" >> "$GITHUB_ENV"
+          echo "CLOUDFLARED_SHA256=$CLOUDFLARED_SHA256" >> "$GITHUB_ENV"
+          echo "Cloudflare Tunnel v0.2.0 and cloudflared $CLOUDFLARED_VERSION integrated; official x86_64 SHA256 verified."
 
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
         working-directory: openwrt
@@ -958,7 +1006,7 @@ jobs:
           # 包名错误、feed 缺包或依赖导致配置被丢弃时立即失败。
 
 
-          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon"
+          REQUIRED_PACKAGES="openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon cloudflared luci-app-cloudflare-tunnel"
           for pkg in $REQUIRED_PACKAGES; do
             if ! grep -Fqx "CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::固件缺少预装软件包：${pkg}"
@@ -1220,7 +1268,7 @@ jobs:
           find openwrt/bin/packages -type f \
             \( -name '*passwall*.ipk'  -o -name '*turboacc*.ipk' \
             -o -name '*lucky*.ipk' -o -name '*quickfile*.ipk' \
-            -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' \
+            -o -name '*watchcat*.ipk' -o -name '*warp-masque*.ipk' -o -name 'cloudflared_*.ipk' -o -name 'luci-app-cloudflare-tunnel_*.ipk' \
             -o -name '*mosdns*.ipk' -o -name '*serverchan*.ipk' \
             -o -name '*wechatpush*.ipk' \) \
             -exec cp -v {} release/ \; || true
@@ -1311,7 +1359,7 @@ jobs:
           # 核验最终镜像的软件包清单，而不是只检查配置文件。
           MANIFEST="$(find openwrt/bin/targets/x86/64 -maxdepth 1 -type f -name '*.manifest' -print -quit)"
           test -n "$MANIFEST" || { echo "::error::未生成固件 manifest"; exit 1; }
-          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque luci-app-mosdns luci-app-serverchan luci-theme-argon; do
+          for pkg in openrung-client luci-app-openrung luci-app-passwall luci-app-turboacc kmod-nft-offload kmod-tcp-bbr luci-app-lucky lucky luci-app-quickfile quickfile luci-app-watchcat watchcat warp-masque cloudflared luci-app-cloudflare-tunnel luci-app-mosdns luci-app-serverchan luci-theme-argon; do
             if ! grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::最终固件镜像未包含软件包：$pkg"
               exit 1
@@ -1333,6 +1381,22 @@ jobs:
             fi
           done
           echo "最终固件已确认包含 OpenRung Universal 9.9.9.5 客户端与 LuCI 插件"
+          grep -Eq '^warp-masque[[:space:]]+-[[:space:]]+3\.0\.1-' "$MANIFEST" || {
+            echo "::error::最终固件中的 WARP-MASQUE 不是 3.0.1 Universal"
+            grep -E '^warp-masque[[:space:]]' "$MANIFEST" || true
+            exit 1
+          }
+          grep -Eq '^cloudflared[[:space:]]+-[[:space:]]+2026\.12\.1-' "$MANIFEST" || {
+            echo "::error::最终固件中的 cloudflared 版本不是 2026.12.1"
+            grep -E '^cloudflared[[:space:]]' "$MANIFEST" || true
+            exit 1
+          }
+          grep -Eq '^luci-app-cloudflare-tunnel[[:space:]]+-[[:space:]]+0\.2\.0-' "$MANIFEST" || {
+            echo "::error::最终固件中的 Cloudflare Tunnel LuCI 插件不是 0.2.0"
+            grep -E '^luci-app-cloudflare-tunnel[[:space:]]' "$MANIFEST" || true
+            exit 1
+          }
+          echo "最终固件已确认 WARP-MASQUE 3.0.1、Cloudflare Tunnel 0.2.0 与 cloudflared 2026.12.1"
           for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
             if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::已要求移除的软件包仍进入固件：$pkg"
@@ -1348,8 +1412,12 @@ jobs:
           OpenRung package version: $OPENRUNG_VERSION
           OpenRung packaging commit: $OPENRUNG_COMMIT
           OpenRung upstream commit: $OPENRUNG_UPSTREAM_COMMIT
-          WARP-MASQUE release: $WARP_MASQUE_TAG
+          WARP-MASQUE release: $WARP_MASQUE_TAG (Universal source; native x86_64 IPK)
           WARP-MASQUE source commit: $WARP_MASQUE_COMMIT
+          Cloudflare Tunnel release: $CLOUDFLARE_TUNNEL_TAG
+          Cloudflare Tunnel source commit: $CLOUDFLARE_TUNNEL_COMMIT
+          cloudflared version: $CLOUDFLARED_VERSION
+          cloudflared official x86_64 SHA256: $CLOUDFLARED_SHA256
           Target: x86_64 / generic
           Root filesystem partition target: 512 MB
           Passwall version: 25.4.1
@@ -1357,7 +1425,7 @@ jobs:
           Passwall packages commit: $PASSWALL_PACKAGES_COMMIT
           Turbo ACC commit: $TURBOACC_COMMIT
           Lucky version: 2.27.2 (official x86_64 release binary)
-          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE, MosDNS, WeChatPush
+          Included plugins: Passwall 25.4.1（出口 IP + 国家状态栏）, Turbo ACC (flow offload + BBR), OpenRung, Lucky, QuickFile, Watchcat, WARP-MASQUE 3.0.1 Universal, Cloudflare Tunnel 0.2.0, MosDNS, WeChatPush
           Removed: AdGuardHome (LuCI app and core), AirPlay 2 (LuCI app, Shairport-Sync and translations)
           Removed: DDNS-GO
           Excluded: Open-Box (upstream proprietary distribution restrictions), Xunyou (unreviewed bundled binaries and private-key material), WebRTC
@@ -1386,9 +1454,11 @@ jobs:
             - Lucky：2.27.2（官方 x86_64 稳定版，替换已确认启动崩溃的 3.5.0）
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
-            - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }}（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
+            - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }} Universal（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
+            - Cloudflare Tunnel：${{ env.CLOUDFLARE_TUNNEL_TAG }}（源码提交：${{ env.CLOUDFLARE_TUNNEL_COMMIT }}）
+            - cloudflared：${{ env.CLOUDFLARED_VERSION }}（官方 x86_64 二进制 SHA256 已校验）
             - 根文件系统分区规划：512MB
-            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE、MosDNS、WeChatPush
+            - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung、Lucky、QuickFile、Watchcat、WARP-MASQUE 3.0.1 Universal、Cloudflare Tunnel 0.2.0、MosDNS、WeChatPush
             - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
             - 已移除：DDNS-GO
             - 未集成：Open-Box（上游自有程序有专有分发限制）、Xunyou（上游包包含未审计二进制和私钥材料）
