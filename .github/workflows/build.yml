@@ -109,6 +109,48 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
+          # Argon 3.1.0 登录页修复：固定使用上游官方 bg1.webp 与 argon.svg。
+          # 禁止旧 UCI/branding 残留切换到未知壁纸或自定义 Logo；不改动主题其余布局和样式。
+          python3 - <<'PY'
+          from pathlib import Path
+
+          theme = Path("package/luci-theme-argon")
+          background = theme / "htdocs/luci-static/argon/img/bg1.webp"
+          logo = theme / "htdocs/luci-static/argon/img/argon.svg"
+          background_template = theme / "ucode/template/themes/argon/login_background.ut"
+          sysauth_template = theme / "ucode/template/themes/argon/sysauth.ut"
+
+          for asset in (background, logo, background_template, sysauth_template):
+              if not asset.is_file() or asset.stat().st_size == 0:
+                  raise SystemExit(f"Argon 3.1.0 required file missing/empty: {asset}")
+
+          # 固定官方默认登录背景，避免旧 argon 配置、在线壁纸或遗留媒体目录
+          # 把登录背景替换成不明图片/视频。图片仍由 Argon 原生 CSS 全屏 cover。
+          source = background_template.read_text()
+          old = "const bgArry = selectBackground(media + '/background/');"
+          new = "const bgArry = { bgUrl: media + '/img/bg1.webp', backgroundType: 'Image', mimeType: '' };"
+          if source.count(old) != 1:
+              raise SystemExit("Argon login_background.ut anchor mismatch; refusing unsafe patch")
+          source = source.replace(old, new, 1)
+          background_template.write_text(source)
+
+          # 固定官方 Argon 标志，避免设备遗留 branding 配置显示未知左上角图标。
+          source = sysauth_template.read_text()
+          old = "const logo_url = branding.logo ? media + '/branding/' + branding.logo : media + '/img/argon.svg';"
+          new = "const logo_url = media + '/img/argon.svg';"
+          if source.count(old) != 1:
+              raise SystemExit("Argon sysauth.ut logo anchor mismatch; refusing unsafe patch")
+          source = source.replace(old, new, 1)
+          sysauth_template.write_text(source)
+
+          # 构建前强校验：Argon 3.1.0、官方背景、官方 Logo 和固定模板必须全部存在。
+          assert "PKG_VERSION:=3.1.0" in (theme / "Makefile").read_text()
+          assert new in sysauth_template.read_text()
+          assert "const bgArry = { bgUrl: media + '/img/bg1.webp'" in background_template.read_text()
+          print(f"Argon 3.1.0 official login assets verified: bg1.webp={background.stat().st_size} bytes, argon.svg={logo.stat().st_size} bytes")
+          print("Argon login background and logo pinned to official defaults")
+          PY
+
           # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
           mkdir -p package/base-files/files/www/luci-static/passwall/flags
