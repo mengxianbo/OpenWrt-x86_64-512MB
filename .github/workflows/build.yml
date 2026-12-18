@@ -1299,7 +1299,98 @@ jobs:
           test -n "$FINAL_IMAGE" || { echo "::error::缺少 combined.img.gz，无法验收最终登录背景"; exit 1; }
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "$VERIFY_DIR"' EXIT
-          gzip -dc "$FINAL_IMAGE" > "$VERIFY_DIR/combined.img"
+          # OpenWrt 的 ext4 combined.img.gz 可能在完整 gzip member 后附带镜像元数据。
+          # 先用 zlib 验证 gzip header/DEFLATE/CRC32/ISIZE，并精确提取原始磁盘镜像；
+          # 然后只对 release 副本重新 gzip，消除 gzip 流外尾随数据。
+          # 解压后的磁盘镜像字节保持不变，后续仍对真实分区表和 rootfs 做验收。
+          python3 - "$FINAL_IMAGE" "$VERIFY_DIR/combined.img" <<'PY'
+          import gzip
+          import hashlib
+          import sys
+          import zlib
+          from pathlib import Path
+
+          source = Path(sys.argv[1])
+          raw_image = Path(sys.argv[2])
+          normalized = Path(str(source) + ".normalized")
+
+          source_hash = hashlib.sha256()
+          raw_hash = hashlib.sha256()
+          decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          with source.open("rb") as src, raw_image.open("wb") as dst:
+              while not decoder.eof:
+                  chunk = src.read(1024 * 1024)
+                  if not chunk:
+                      raise SystemExit("ERROR: gzip 流未正常结束，镜像可能被截断")
+                  try:
+                      decoded = decoder.decompress(chunk)
+                  except zlib.error as exc:
+                      raise SystemExit(f"ERROR: gzip/CRC 校验失败: {exc}")
+                  if decoded:
+                      dst.write(decoded)
+                      raw_hash.update(decoded)
+              try:
+                  decoded = decoder.flush()
+              except zlib.error as exc:
+                  raise SystemExit(f"ERROR: gzip flush/CRC 校验失败: {exc}")
+              if decoded:
+                  dst.write(decoded)
+                  raw_hash.update(decoded)
+              trailing = decoder.unused_data + src.read()
+              if not decoder.eof:
+                  raise SystemExit("ERROR: gzip member 缺少完整结束标记")
+              if raw_image.stat().st_size == 0:
+                  raise SystemExit("ERROR: 解压得到的磁盘镜像为空")
+
+          trailing_hash = hashlib.sha256(trailing).hexdigest() if trailing else "none"
+          print(f"Original gzip trailing bytes: {len(trailing)}")
+          print(f"Original trailing SHA256: {trailing_hash}")
+          if trailing:
+              print(f"Original trailing prefix (hex): {trailing[:32].hex()}")
+          print(f"Verified raw disk image size: {raw_image.stat().st_size}")
+          print(f"Verified raw disk image SHA256: {raw_hash.hexdigest()}")
+
+          # 规范化只改变 gzip 封装，不改变解压后的磁盘镜像内容。
+          with normalized.open("wb") as output:
+              with gzip.GzipFile(filename="", mode="wb", compresslevel=9,
+                                 fileobj=output, mtime=0) as encoder:
+                  with raw_image.open("rb") as image:
+                      while True:
+                          chunk = image.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          encoder.write(chunk)
+
+          # 对规范化结果进行第二次完整流验证，并逐块比较解压内容的 SHA256。
+          verifier = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          normalized_hash = hashlib.sha256()
+          with normalized.open("rb") as check:
+              while True:
+                  chunk = check.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  try:
+                      decoded = verifier.decompress(chunk)
+                  except zlib.error as exc:
+                      raise SystemExit(f"ERROR: 规范化 gzip 校验失败: {exc}")
+                  normalized_hash.update(decoded)
+                  if verifier.eof:
+                      extra = verifier.unused_data + check.read()
+                      if extra:
+                          raise SystemExit("ERROR: 规范化 gzip 仍包含尾随数据")
+                      break
+              if not verifier.eof:
+                  raise SystemExit("ERROR: 规范化 gzip 不完整")
+          if normalized_hash.digest() != raw_hash.digest():
+              raise SystemExit("ERROR: 规范化前后磁盘镜像 SHA256 不一致")
+
+          normalized.replace(source)
+          print(f"Normalized release image: {source}")
+          print(f"Normalized gzip SHA256: {hashlib.sha256(source.read_bytes()).hexdigest()}")
+          print("PASS: gzip CRC valid, no trailing bytes, raw disk image unchanged")
+          PY
+          gzip -t "$FINAL_IMAGE"
+          test -s "$VERIFY_DIR/combined.img"
           sfdisk --json "$VERIFY_DIR/combined.img" > "$VERIFY_DIR/partition-table.json"
 
           python3 - "$VERIFY_DIR/combined.img" "$VERIFY_DIR/partition-table.json" "$VERIFY_DIR/final-bg1.webp" <<'PY'
