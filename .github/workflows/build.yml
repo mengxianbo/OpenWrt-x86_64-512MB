@@ -934,6 +934,7 @@ jobs:
           print(f"Nginx ACL verified: {len(verified)} LuCI locations include IPv4/IPv6 allow-all ACL")
           PY
 
+          # 固件首次启动时写入 UCI，并在构建阶段验证 WAN -> LAN 清理逻辑。
           # 防火墙按用户确认的区域策略设置：
           # LAN: Input/Output/Forward=ACCEPT，Masquerading=开启；
           # WAN: Input=REJECT、Output=ACCEPT、Forward=REJECT，Masquerading=关闭；
