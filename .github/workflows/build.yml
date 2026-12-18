@@ -73,8 +73,16 @@ jobs:
           echo "OPENWRT_SHORT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
       - name: 配置软件源与集成 OpenRung
+        env:
+          OPENRUNG_READ_TOKEN: ${{ secrets.OPENRUNG_READ_TOKEN }}
         run: |
           set -euxo pipefail
+          # 避免 xtrace 输出由 Token 派生的 Git HTTP 认证头。
+          set +x
+          test -n "${OPENRUNG_READ_TOKEN:-}" || { echo "::error::缺少 OPENRUNG_READ_TOKEN Secret"; exit 1; }
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$OPENRUNG_READ_TOKEN" | base64 -w0)"
           cd openwrt
 
           # Passwall 固定到 25.4.1 对应的上游提交，避免跟随 main 自动升级。
@@ -534,8 +542,12 @@ jobs:
           tag = "openrung-universal-v9.9.9.5"
           version = "9.9.9.5"
           api = f"https://api.github.com/repos/mengxianbo/openwrt-openrung/releases/tags/{tag}"
+          token = __import__("os").environ.get("OPENRUNG_READ_TOKEN", "")
+          if not token:
+              raise SystemExit("OPENRUNG_READ_TOKEN is missing")
           request = urllib.request.Request(api, headers={
               "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
               "User-Agent": "OpenWrt-GitHub-Actions"
           })
           with urllib.request.urlopen(request, timeout=60) as response:
@@ -565,7 +577,10 @@ jobs:
               if not digest.startswith("sha256:"):
                   raise SystemExit(f"Release asset has no official SHA256 digest: {asset['name']}")
               url = asset["browser_download_url"]
-              req = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+              req = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {token}",
+                  "User-Agent": "OpenWrt-GitHub-Actions"
+              })
               with urllib.request.urlopen(req, timeout=180) as response:
                   data = response.read()
               actual = hashlib.sha256(data).hexdigest()
