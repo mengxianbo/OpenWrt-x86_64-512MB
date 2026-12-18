@@ -934,9 +934,11 @@ jobs:
           print(f"Nginx ACL verified: {len(verified)} LuCI locations include IPv4/IPv6 allow-all ACL")
           PY
 
-          # WAN 防火墙按用户指定策略：入站拒绝、出站接受、区域内转发拒绝、启用动态伪装；
-          # 同时单独允许 WAN -> LAN 全协议/全端口区域转发。WAN 入站不开放路由器本机服务。
-          cat > package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all <<'EOF'
+          # 防火墙按用户确认的区域策略设置：
+          # LAN: Input/Output/Forward=ACCEPT，Masquerading=开启；
+          # WAN: Input=REJECT、Output=ACCEPT、Forward=REJECT，Masquerading=关闭；
+          # 仅允许 LAN -> WAN 区域转发，删除所有 WAN -> LAN 区域转发。
+          cat > package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy <<'EOF'
           #!/bin/sh
           [ -s /etc/config/firewall ] || exit 0
 
@@ -951,32 +953,62 @@ jobs:
               return 1
           }
 
+          lan_zone="$(find_zone lan)" || {
+              logger -t firewall-lan-wan "LAN zone not found; cannot apply requested policy"
+              exit 1
+          }
           wan_zone="$(find_zone wan)" || {
-              logger -t firewall-wan-lan "WAN zone not found; cannot apply requested WAN policy"
+              logger -t firewall-lan-wan "WAN zone not found; cannot apply requested policy"
               exit 1
           }
 
-          # LuCI WAN 区域：Input=REJECT、Output=ACCEPT、Forward=REJECT、Masquerading=启用。
+          # LAN 区域策略与动态伪装。
+          uci set "firewall.${lan_zone}.input=ACCEPT"
+          uci set "firewall.${lan_zone}.output=ACCEPT"
+          uci set "firewall.${lan_zone}.forward=ACCEPT"
+          uci set "firewall.${lan_zone}.masq=1"
+
+          # WAN 区域策略与动态伪装。
           uci set "firewall.${wan_zone}.input=REJECT"
           uci set "firewall.${wan_zone}.output=ACCEPT"
           uci set "firewall.${wan_zone}.forward=REJECT"
-          uci set "firewall.${wan_zone}.masq=1"
+          uci set "firewall.${wan_zone}.masq=0"
 
-          # 区域转发是独立规则，不受 WAN 区域内 forward=REJECT 的设置影响。
-          uci set firewall.allow_wan_to_lan='forwarding'
-          uci set firewall.allow_wan_to_lan.src='wan'
-          uci set firewall.allow_wan_to_lan.dest='lan'
+          # 删除显式命名的 WAN -> LAN 放行，并清除其他同方向区域转发。
+          uci -q delete firewall.allow_wan_to_lan || true
+          has_lan_to_wan=0
+          for section in $(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=forwarding$/\1/p'); do
+              src="$(uci -q get "firewall.${section}.src" 2>/dev/null || true)"
+              dest="$(uci -q get "firewall.${section}.dest" 2>/dev/null || true)"
+              if [ "$src" = "wan" ] && [ "$dest" = "lan" ]; then
+                  uci -q delete "firewall.${section}"
+              elif [ "$src" = "lan" ] && [ "$dest" = "wan" ]; then
+                  has_lan_to_wan=1
+              fi
+          done
+
+          # 确保 LAN -> WAN 区域转发存在且只补缺，不重复添加。
+          if [ "$has_lan_to_wan" -eq 0 ]; then
+              uci set firewall.allow_lan_to_wan='forwarding'
+              uci set firewall.allow_lan_to_wan.src='lan'
+              uci set firewall.allow_lan_to_wan.dest='wan'
+          fi
+
           uci commit firewall
           exit 0
           EOF
-          chmod 0755 package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          sh -n package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq 'input=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq 'output=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq 'forward=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq 'masq=1' package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq "firewall.allow_wan_to_lan.src='wan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
-          grep -Fq "firewall.allow_wan_to_lan.dest='lan'" package/base-files/files/etc/uci-defaults/98-firewall-wan-lan-allow-all
+          chmod 0755 package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          sh -n package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'input=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'output=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'forward=ACCEPT' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'masq=1' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'input=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'forward=REJECT' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'masq=0' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'has_lan_to_wan' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'src=wan' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
+          grep -Fq 'dest=lan' package/base-files/files/etc/uci-defaults/98-firewall-lan-wan-policy
 
           # 首次启动默认简体中文 + Argon 主题，避免首次登录显示英文/Bootstrap。
           mkdir -p package/base-files/files/etc/uci-defaults
