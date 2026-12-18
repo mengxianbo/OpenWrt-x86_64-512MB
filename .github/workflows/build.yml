@@ -721,74 +721,58 @@ jobs:
           echo "WARP_MASQUE_TAG=$WARP_MASQUE_TAG" >> "$GITHUB_ENV"
           echo "WARP_MASQUE_COMMIT=$WARP_MASQUE_COMMIT" >> "$GITHUB_ENV"
 
-      - name: 集成 Cloudflare Tunnel v0.2.0
+      - name: 集成 Cloudflare Tunnel v0.2.0（官方 cloudflared 2026.12.2）
         working-directory: openwrt
         shell: bash
         run: |
           set -euo pipefail
           CF_RELEASE_TAG="v0.2.0"
-          CF_ASSET_NAME="cloudflared_2026.12.1-r1_x86_64-x86_64.ipk"
+          CF_VERSION="2026.12.2"
+          CF_BINARY_NAME="cloudflared-linux-amd64"
+          CF_BINARY_SHA256="758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
           git clone --depth 1 --branch "$CF_RELEASE_TAG" https://github.com/mengxianbo/Cloudflare-Tunnel.git /tmp/Cloudflare-Tunnel
           CF_COMMIT="$(git -C /tmp/Cloudflare-Tunnel rev-parse HEAD)"
-          mkdir -p /tmp/cloudflared-release /tmp/cloudflared-ipk /tmp/cloudflared-root
+          mkdir -p package/cloudflared package/luci-app-cloudflare-tunnel package/cloudflared/files/usr/bin
           python3 - <<'PY'
           import hashlib
-          import json
           import urllib.request
           from pathlib import Path
 
-          tag = "v0.2.0"
-          asset_name = "cloudflared_2026.12.1-r1_x86_64-x86_64.ipk"
-          api = f"https://api.github.com/repos/mengxianbo/Cloudflare-Tunnel/releases/tags/{tag}"
-          request = urllib.request.Request(api, headers={
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "OpenWrt-GitHub-Actions"
-          })
-          with urllib.request.urlopen(request, timeout=60) as response:
-              release = json.load(response)
-          if release.get("tag_name") != tag:
-              raise SystemExit(f"Unexpected Cloudflare Tunnel release tag: {release.get('tag_name')}")
-          matches = [item for item in release.get("assets", []) if item.get("name") == asset_name]
-          if len(matches) != 1:
-              raise SystemExit(f"Expected exactly one {asset_name}; found {len(matches)}")
-          asset = matches[0]
-          digest = asset.get("digest", "")
-          if not digest.startswith("sha256:"):
-              raise SystemExit(f"Release asset has no official SHA256 digest: {asset_name}")
-          req = urllib.request.Request(asset["browser_download_url"], headers={
-              "User-Agent": "OpenWrt-GitHub-Actions"
-          })
-          with urllib.request.urlopen(req, timeout=180) as response:
-              data = response.read()
-          actual = hashlib.sha256(data).hexdigest()
-          expected = digest.split(":", 1)[1]
+          version = "2026.12.2"
+          asset = "cloudflared-linux-amd64"
+          expected = "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
+          url = f"https://github.com/cloudflare/cloudflared/releases/download/{version}/{asset}"
+          request = urllib.request.Request(url, headers={"User-Agent": "OpenWrt-GitHub-Actions"})
+          output = Path("package/cloudflared/files/usr/bin/cloudflared")
+          digest = hashlib.sha256()
+          with urllib.request.urlopen(request, timeout=180) as response, output.open("wb") as target:
+              while True:
+                  chunk = response.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  digest.update(chunk)
+                  target.write(chunk)
+          actual = digest.hexdigest()
           if actual != expected:
-              raise SystemExit(f"SHA256 mismatch for {asset_name}: {actual} != {expected}")
-          Path("/tmp/cloudflared-release/cloudflared.ipk").write_bytes(data)
-          print(f"Verified {asset_name}: sha256:{actual}")
+              output.unlink(missing_ok=True)
+              raise SystemExit(f"Official cloudflared SHA256 mismatch: {actual} != {expected}")
+          output.chmod(0o755)
+          print(f"Official Cloudflare cloudflared {version} downloaded and SHA256 verified: {actual}")
           PY
-          gzip -t /tmp/cloudflared-release/cloudflared.ipk
-          tar -xzf /tmp/cloudflared-release/cloudflared.ipk -C /tmp/cloudflared-ipk
-          test -s /tmp/cloudflared-ipk/data.tar.gz
-          tar -xzf /tmp/cloudflared-ipk/data.tar.gz -C /tmp/cloudflared-root
-          test -x /tmp/cloudflared-root/usr/bin/cloudflared
-
-          # LuCI 与包 Makefile 固定取自同一个 v0.2.0 源码标签；cloudflared 使用已校验的官方 x86_64 Release 二进制。
-          mkdir -p package/cloudflared package/luci-app-cloudflare-tunnel
           cp -a /tmp/Cloudflare-Tunnel/cloudflared/. package/cloudflared/
           cp -a /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel/. package/luci-app-cloudflare-tunnel/
-          mkdir -p package/cloudflared/files/usr/bin
-          install -m 0755 /tmp/cloudflared-root/usr/bin/cloudflared package/cloudflared/files/usr/bin/cloudflared
-          test -s package/cloudflared/Makefile
-          test -s package/luci-app-cloudflare-tunnel/Makefile
-          grep -Fq 'PKG_VERSION:=2026.12.1' package/cloudflared/Makefile
-          grep -Fq 'PKG_VERSION:=0.2.0' package/luci-app-cloudflare-tunnel/Makefile
+          # LuCI management source remains on the user's own v0.2.0 project release.
+          # Only update the daemon package version and replace its executable with Cloudflare's official binary.
+          sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=2026.12.2/' package/cloudflared/Makefile
+          grep -Fqx 'PKG_VERSION:=2026.12.2' package/cloudflared/Makefile
+          grep -Fqx 'PKG_VERSION:=0.2.0' package/luci-app-cloudflare-tunnel/Makefile
           grep -Fq 'DEPENDS:=+cloudflared +luci-base' package/luci-app-cloudflare-tunnel/Makefile
           file package/cloudflared/files/usr/bin/cloudflared
-          package/cloudflared/files/usr/bin/cloudflared --version
+          package/cloudflared/files/usr/bin/cloudflared --version | grep -F "2026.12.2"
           echo "CLOUDFLARE_TUNNEL_RELEASE_TAG=$CF_RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "CLOUDFLARED_VERSION=$CF_VERSION" >> "$GITHUB_ENV"
           echo "CLOUDFLARE_TUNNEL_COMMIT=$CF_COMMIT" >> "$GITHUB_ENV"
-          echo "Cloudflare Tunnel v0.2.0 integrated; cloudflared x86_64 official SHA256 verified"
+          echo "Cloudflare Tunnel LuCI v0.2.0 preserved; official cloudflared $CF_VERSION SHA256 verified"
 
       - name: 在 LuCI 状态概览加入 GitHub 主页与项目介绍
         working-directory: openwrt
@@ -1278,7 +1262,7 @@ jobs:
             - 源码提交：${{ env.OPENWRT_COMMIT }}
             - OpenRung 打包源码：${{ env.OPENRUNG_COMMIT }}
             - WARP-MASQUE：${{ env.WARP_MASQUE_TAG }}（源码提交：${{ env.WARP_MASQUE_COMMIT }}）
-            - Cloudflare Tunnel：${{ env.CLOUDFLARE_TUNNEL_RELEASE_TAG }}（源码提交：${{ env.CLOUDFLARE_TUNNEL_COMMIT }}）
+            - Cloudflare Tunnel LuCI：${{ env.CLOUDFLARE_TUNNEL_RELEASE_TAG }}（保留用户自有管理界面）\n            - cloudflared：官方 ${{ env.CLOUDFLARED_VERSION }}（Linux amd64，SHA256 已校验）
             - 根文件系统分区规划：512MB
             - 插件：Passwall（当前代理出口 IP + 国家状态栏）、Turbo ACC（Flow Offload + BBR）、OpenRung 9.9.9.5、Cloudflare Tunnel 0.2.0、Lucky、QuickFile、Watchcat、WARP-MASQUE 3.0.1、MosDNS、WeChatPush
             - 已移除：AdGuardHome（LuCI 插件与核心）、AirPlay 2（LuCI 插件、Shairport-Sync 及翻译）
