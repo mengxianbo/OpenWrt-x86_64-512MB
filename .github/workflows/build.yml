@@ -1170,6 +1170,26 @@ jobs:
           fi
           make -j$(nproc) || make -j1 V=s
 
+          # 编译后检查实际 rootfs 暂存目录中的 Argon 登录背景与官方源文件逐字节一致。
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+
+          official = Path("package/luci-theme-argon/htdocs/luci-static/argon/img/bg1.webp")
+          candidates = [
+              p for p in Path("build_dir").rglob("bg1.webp")
+              if "luci-static/argon/img" in p.as_posix()
+          ]
+          if not candidates:
+              raise SystemExit("No staged Argon bg1.webp found after build")
+          expected = hashlib.sha256(official.read_bytes()).hexdigest()
+          for candidate in candidates:
+              actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
+              if actual != expected:
+                  raise SystemExit(f"Built Argon background differs from official source: {candidate}")
+              print(f"Verified built background: {candidate} SHA256={actual}")
+          PY
+
       - name: 整理固件与校验文件
         run: |
           set -euxo pipefail
