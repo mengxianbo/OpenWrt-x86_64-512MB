@@ -724,9 +724,9 @@ jobs:
           git clone --depth 1 --branch "$CLOUDFLARE_TUNNEL_TAG" \
             https://github.com/mengxianbo/Cloudflare-Tunnel.git /tmp/Cloudflare-Tunnel
           CLOUDFLARE_TUNNEL_COMMIT="$(git -C /tmp/Cloudflare-Tunnel rev-parse HEAD)"
-          CLOUDFLARED_VERSION="2026.12.1"
+          CLOUDFLARED_VERSION="2026.12.2"
           CLOUDFLARED_ASSET="cloudflared-linux-amd64"
-          CLOUDFLARED_SHA256="0b11d07d65a43a66da5f9a883a8defe8aa5da0d69b4cfcf461601cd32cbf7657"
+          CLOUDFLARED_SHA256="758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
           mkdir -p /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin
           curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
@@ -734,6 +734,7 @@ jobs:
             -o /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
           echo "$CLOUDFLARED_SHA256  /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared" | sha256sum -c -
           chmod 0755 /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
+          grep -aFq "$CLOUDFLARED_VERSION" /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared || { echo "::error::下载的 cloudflared 二进制内嵌版本不匹配"; exit 1; }
           file /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared
           readelf -h /tmp/Cloudflare-Tunnel/cloudflared/files/usr/bin/cloudflared | grep -E 'Machine:.*(Advanced Micro Devices X86-64|X86-64)'
 
@@ -743,6 +744,18 @@ jobs:
           rm -rf package/luci-app-cloudflare-tunnel package/feeds/luci/luci-app-cloudflare-tunnel
           cp -a /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel package/luci-app-cloudflare-tunnel
 
+          python3 - <<'PY'
+from pathlib import Path
+import re
+p = Path("package/cloudflared/Makefile")
+s = p.read_text()
+s, n = re.subn(r"(?m)^PKG_VERSION:=.*$", "PKG_VERSION:=2026.12.2", s, count=1)
+if n != 1:
+    raise SystemExit("Cannot uniquely update cloudflared package version")
+p.write_text(s)
+if "PKG_VERSION:=2026.12.2" not in p.read_text():
+    raise SystemExit("cloudflared package version patch verification failed")
+PY
           grep -Fqx "PKG_VERSION:=$CLOUDFLARED_VERSION" package/cloudflared/Makefile || {
             echo "::error::Cloudflare Tunnel cloudflared Makefile version mismatch"
             exit 1
@@ -1496,8 +1509,8 @@ jobs:
             grep -E '^warp-masque[[:space:]]' "$MANIFEST" || true
             exit 1
           }
-          grep -Eq '^cloudflared[[:space:]]+-[[:space:]]+2026\.12\.1-' "$MANIFEST" || {
-            echo "::error::最终固件中的 cloudflared 版本不是 2026.12.1"
+          grep -Eq '^cloudflared[[:space:]]+-[[:space:]]+2026\.12\.2-' "$MANIFEST" || {
+            echo "::error::最终固件中的 cloudflared 版本不是 2026.12.2"
             grep -E '^cloudflared[[:space:]]' "$MANIFEST" || true
             exit 1
           }
@@ -1506,7 +1519,7 @@ jobs:
             grep -E '^luci-app-cloudflare-tunnel[[:space:]]' "$MANIFEST" || true
             exit 1
           }
-          echo "最终固件已确认 WARP-MASQUE 3.0.1、Cloudflare Tunnel 0.2.0 与 cloudflared 2026.12.1"
+          echo "最终固件已确认 WARP-MASQUE 3.0.1、Cloudflare Tunnel 0.2.0 与 cloudflared 2026.12.2"
           for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-airplay2 luci-i18n-airplay2-zh-cn shairport-sync shairport-sync-openssl alsa-utils; do
             if grep -Eq "^$pkg[[:space:]]" "$MANIFEST"; then
               echo "::error::已要求移除的软件包仍进入固件：$pkg"
