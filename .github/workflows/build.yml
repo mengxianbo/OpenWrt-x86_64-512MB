@@ -1522,7 +1522,7 @@ jobs:
             grep -E '^cloudflared[[:space:]]' "$MANIFEST" || true
             exit 1
           }
-          grep -Eq '^luci-app-cloudflare-tunnel[[:space:]]+-[[:space:]]+0\.2\.0-' "$MANIFEST" || {
+          grep -Eq '^luci-app-cloudflare-tunnel[[:space:]]+-[[:space:]]+0\.3\.0-' "$MANIFEST" || {
             echo "::error::最终固件中的 Cloudflare Tunnel LuCI 插件不是 0.3.0"
             grep -E '^luci-app-cloudflare-tunnel[[:space:]]' "$MANIFEST" || true
             exit 1
