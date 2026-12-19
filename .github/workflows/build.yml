@@ -745,17 +745,17 @@ jobs:
           cp -a /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel package/luci-app-cloudflare-tunnel
 
           python3 - <<'PY'
-from pathlib import Path
-import re
-p = Path("package/cloudflared/Makefile")
-s = p.read_text()
-s, n = re.subn(r"(?m)^PKG_VERSION:=.*$", "PKG_VERSION:=2026.12.2", s, count=1)
-if n != 1:
-    raise SystemExit("Cannot uniquely update cloudflared package version")
-p.write_text(s)
-if "PKG_VERSION:=2026.12.2" not in p.read_text():
-    raise SystemExit("cloudflared package version patch verification failed")
-PY
+          from pathlib import Path
+          import re
+          p = Path("package/cloudflared/Makefile")
+          s = p.read_text()
+          s, n = re.subn(r"(?m)^PKG_VERSION:=.*$", "PKG_VERSION:=2026.12.2", s, count=1)
+          if n != 1:
+              raise SystemExit("Cannot uniquely update cloudflared package version")
+          p.write_text(s)
+          if "PKG_VERSION:=2026.12.2" not in p.read_text():
+              raise SystemExit("cloudflared package version patch verification failed")
+          PY
           grep -Fqx "PKG_VERSION:=$CLOUDFLARED_VERSION" package/cloudflared/Makefile || {
             echo "::error::Cloudflare Tunnel cloudflared Makefile version mismatch"
             exit 1
