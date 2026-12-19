@@ -109,47 +109,7 @@ jobs:
           git clone --depth 1 --branch v3.1.0 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           test -f package/luci-theme-argon/Makefile
 
-          # Argon 3.1.0 登录页修复：固定使用上游官方 bg1.webp 与 argon.svg。
-          # 禁止旧 UCI/branding 残留切换到未知壁纸或自定义 Logo；不改动主题其余布局和样式。
-          python3 - <<'PY'
-          from pathlib import Path
-
-          theme = Path("package/luci-theme-argon")
-          background = theme / "htdocs/luci-static/argon/img/bg1.webp"
-          logo = theme / "htdocs/luci-static/argon/img/argon.svg"
-          background_template = theme / "ucode/template/themes/argon/login_background.ut"
-          sysauth_template = theme / "ucode/template/themes/argon/sysauth.ut"
-
-          for asset in (background, logo, background_template, sysauth_template):
-              if not asset.is_file() or asset.stat().st_size == 0:
-                  raise SystemExit(f"Argon 3.1.0 required file missing/empty: {asset}")
-
-          # 固定官方默认登录背景，避免旧 argon 配置、在线壁纸或遗留媒体目录
-          # 把登录背景替换成不明图片/视频。图片仍由 Argon 原生 CSS 全屏 cover。
-          source = background_template.read_text()
-          old = "const bgArry = selectBackground(media + '/background/');"
-          new = "const bgArry = { bgUrl: media + '/img/bg1.webp', backgroundType: 'Image', mimeType: '' };"
-          if source.count(old) != 1:
-              raise SystemExit("Argon login_background.ut anchor mismatch; refusing unsafe patch")
-          source = source.replace(old, new, 1)
-          background_template.write_text(source)
-
-          # 固定官方 Argon 标志，避免设备遗留 branding 配置显示未知左上角图标。
-          source = sysauth_template.read_text()
-          old = "const logo_url = branding.logo ? media + '/branding/' + branding.logo : media + '/img/argon.svg';"
-          new = "const logo_url = media + '/img/argon.svg';"
-          if source.count(old) != 1:
-              raise SystemExit("Argon sysauth.ut logo anchor mismatch; refusing unsafe patch")
-          source = source.replace(old, new, 1)
-          sysauth_template.write_text(source)
-
-          # 构建前强校验：Argon 3.1.0、官方背景、官方 Logo 和固定模板必须全部存在。
-          assert "PKG_VERSION:=3.1.0" in (theme / "Makefile").read_text()
-          assert new in sysauth_template.read_text()
-          assert "const bgArry = { bgUrl: media + '/img/bg1.webp'" in background_template.read_text()
-          print(f"Argon 3.1.0 official login assets verified: bg1.webp={background.stat().st_size} bytes, argon.svg={logo.stat().st_size} bytes")
-          print("Argon login background and logo pinned to official defaults")
-          PY
+          # Argon 3.1.0 保持上游 v3.1.0 原始文件，不执行任何主题补丁。
 
           # Passwall 国旗使用本地 SVG，避免浏览器字体不支持 Unicode 国旗而显示成红旗/字母。
           git clone --depth 1 --branch v7.2.3 https://github.com/lipis/flag-icons.git /tmp/flag-icons
@@ -438,98 +398,18 @@ jobs:
           src = src.replace(fn_anchor, function + fn_anchor, 1)
           controller.write_text(src)
 
-          # 全局状态栏注入 Argon footer：任何 LuCI 页面都显示，不再局限于 Passwall 页面。
-          # API 仍由 Passwall 控制器提供；未安装/未启动 Passwall 时显示不可用状态。
-          html = view.read_text()
-          if 'id="passwall-outboard-status"' in html:
-              import re
-              html = re.sub(r'\\s*<style>.*?#passwall-outboard-status.*?</script>\\s*', '\\n', html, count=1, flags=re.S)
-              view.write_text(html)
-
-          footer = Path("package/luci-theme-argon/ucode/template/themes/argon/footer.ut")
-          if not footer.is_file():
-              raise SystemExit("Argon footer template not found; cannot install global egress status")
-          template = footer.read_text()
-          marker = "</body>"
-          if template.count(marker) != 1:
-              raise SystemExit("Argon footer body closing anchor mismatch")
-          widget = """
-          <style>
-          #passwall-outboard-status {
-              position: fixed; left: 50%; right: auto; bottom: .65rem; transform: translateX(-50%); z-index: 9999;
-              min-width: 0; max-width: calc(100vw - 2rem); padding: .45rem .85rem; border-radius: .65rem;
-              background: #fff; color: #111;
-              box-shadow: 0 2px 22px rgba(0,0,0,.22);
-              font: 800 1rem/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
-              text-align: center; pointer-events: none;
-          }
-          #passwall-outboard-status .label { color: #111; font-size: .75rem; font-weight: 800; opacity: 1; }
-          #passwall-outboard-status .value { display: flex; align-items: center; justify-content: center; gap: .65rem; color: #111; font-weight: 900; white-space: nowrap; }
-          #passwall-outboard-status .passwall-outboard-flag {
-              display: block; flex: 0 0 auto; width: 2rem; height: 1.5rem;
-              object-fit: cover; margin: 0;
-              border: 1px solid rgba(0,0,0,.16); border-radius: 2px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
-          }
-          </style>
-          <div id="passwall-outboard-status" aria-live="polite">
-              <span class="value" id="passwall-outboard-ip">正在检测…</span>
-          </div>
-          <script>
-          (function() {
-              var target = document.getElementById('passwall-outboard-ip');
-              if (!target || typeof XHR === 'undefined') return;
-              XHR.poll(10, '/cgi-bin/luci/admin/services/passwall/ip', null, function (x, data) {
-                  if (!target) return;
-                  if (data && data.outboard) {
-                      var code = (data.outboardip && data.outboardip.flag || '').toLowerCase();
-                      var country = (data.outboardip && data.outboardip.country) || '国家未知';
-                      target.textContent = '';
-                      if (/^[a-z]{2}$/.test(code)) {
-                          var flag = document.createElement('img');
-                          flag.className = 'passwall-outboard-flag';
-                          flag.src = '/luci-static/passwall/flags/' + code + '.svg';
-                          flag.alt = code.toUpperCase();
-                          flag.title = country;
-                          flag.onerror = function() { this.style.display = 'none'; };
-                          target.appendChild(flag);
-                      }
-                      target.appendChild(document.createTextNode(' ' + data.outboard + ' · ' + country));
-                  } else {
-                      target.textContent = '代理未连接 / 出口检测失败';
-                  }
-              });
-          })();
-          </script>
-          """
-          if 'id="passwall-outboard-status"' not in template:
-              template = template.replace(marker, widget + "\\n" + marker, 1)
-              footer.write_text(template)
-
-          # 强制检查：API 后端、全局 footer、10 秒轮询、旗帜和样式必须同时存在。
+          # Passwall 后端出口 IP API 保留；不向任何 LuCI/Argon 模板注入前端代码。
           checks = [
               (controller.read_text(), 'call("outboard_ip")'),
               (controller.read_text(), "socks5h://127.0.0.1:%d"),
               (controller.read_text(), 'fetch_ip("api4.ipify.org")'),
               (controller.read_text(), 'fetch_ip("api6.ipify.org")'),
               (controller.read_text(), "https://ipwho.is/%s"),
-              (footer.read_text(), 'id="passwall-outboard-status"'),
-              (footer.read_text(), "position: fixed"),
-              (footer.read_text(), "z-index: 9999"),
-              (footer.read_text(), "XHR.poll(10"),
-              (footer.read_text(), "/cgi-bin/luci/admin/services/passwall/ip"),
-              (footer.read_text(), "left: 50%"),
-              (footer.read_text(), "color: #111"),
-              (footer.read_text(), "passwall-outboard-flag"),
-              (footer.read_text(), "/luci-static/passwall/flags/' + code + '.svg"),
-              (Path("package/base-files/files/www/luci-static/passwall/flags/us.svg").read_text(), "<svg"),
-              (footer.read_text(), "font: 800 1rem/1.35"),
               (controller.read_text(), "其他国家/地区")
           ]
           if not all(needle in content for content, needle in checks):
-              raise SystemExit("Passwall centered egress widget self-check failed")
-          if 'id="passwall-outboard-status"' in view.read_text():
-              raise SystemExit("Passwall status widget must not remain page-local")
-          print("Passwall egress widget verified: bottom-center; 10-second polling")
+              raise SystemExit("Passwall egress API self-check failed")
+          print("Passwall egress API verified; no theme template was modified")
 
           PY
 
