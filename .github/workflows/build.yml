@@ -721,9 +721,17 @@ jobs:
           # 集成个人私有项目 Cloudflare Tunnel v0.3.0。
           # x86_64 固件使用官方 cloudflared Linux amd64 二进制，下载后校验官方 SHA256。
           CLOUDFLARE_TUNNEL_TAG="v0.3.0"
-          git clone --depth 1 --branch "$CLOUDFLARE_TUNNEL_TAG" \
-            https://github.com/mengxianbo/Cloudflare-Tunnel.git /tmp/Cloudflare-Tunnel
+          # Release 仓库负责发布 IPK；插件源码位于公开的源码仓库。
+          # 固定源码提交，避免 main 后续变化导致构建不可复现。
+          CLOUDFLARE_TUNNEL_SOURCE_COMMIT="118229f7fbf68c3dc056da17d04e42b14f302083"
+          git clone --no-checkout https://github.com/mengxianbo/Cloudflare-Tunnel-Private.git /tmp/Cloudflare-Tunnel
+          git -C /tmp/Cloudflare-Tunnel checkout --detach "$CLOUDFLARE_TUNNEL_SOURCE_COMMIT"
           CLOUDFLARE_TUNNEL_COMMIT="$(git -C /tmp/Cloudflare-Tunnel rev-parse HEAD)"
+          test "$CLOUDFLARE_TUNNEL_COMMIT" = "$CLOUDFLARE_TUNNEL_SOURCE_COMMIT"
+          test -s /tmp/Cloudflare-Tunnel/cloudflared/Makefile
+          test -s /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel/Makefile
+          grep -Fqx 'PKG_VERSION:=2026.12.2' /tmp/Cloudflare-Tunnel/cloudflared/Makefile
+          grep -Fqx 'PKG_VERSION:=0.3.0' /tmp/Cloudflare-Tunnel/luci-app-cloudflare-tunnel/Makefile
           CLOUDFLARED_VERSION="2026.12.2"
           CLOUDFLARED_ASSET="cloudflared-linux-amd64"
           CLOUDFLARED_SHA256="758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
